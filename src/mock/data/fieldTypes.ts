@@ -1,0 +1,16 @@
+export const mockFieldTypes = [
+  { id: 'ft_1', name: 'single_line_text', label: 'Single-line text', category: 'Text', description: 'A short text field for single lines', display_order: 1 },
+  { id: 'ft_2', name: 'multi_line_text', label: 'Multi-line text', category: 'Text', description: 'A longer text field for paragraphs', display_order: 2 },
+  { id: 'ft_3', name: 'phone_number', label: 'Phone number', category: 'Text', description: 'A field for phone numbers', display_order: 3 },
+  { id: 'ft_6', name: 'rich_text', label: 'Rich text', category: 'Text', description: 'A field for formatted text content', display_order: 4 },
+  { id: 'ft_7', name: 'single_checkbox', label: 'Single checkbox', category: 'Number', description: 'A single checkbox option', display_order: 5 },
+  { id: 'ft_8', name: 'multiple_checkboxes', label: 'Multiple checkboxes', category: 'Number', description: 'Multiple checkbox options', display_order: 6 },
+  { id: 'ft_10', name: 'date_picker', label: 'Date picker', category: 'Date', description: 'A field for selecting a date', display_order: 7 },
+  { id: 'ft_11', name: 'date_time_picker', label: 'Date and time picker', category: 'Date', description: 'A field for selecting date and time', display_order: 8 },
+  { id: 'ft_12', name: 'dropdown_select', label: 'Dropdown select', category: 'Choice', description: 'A dropdown menu for single selection', display_order: 9 },
+  { id: 'ft_13', name: 'radio_select', label: 'Radio select', category: 'Choice', description: 'Radio buttons for single selection', display_order: 10 },
+  { id: 'ft_14', name: 'number', label: 'Number', category: 'Number', description: 'A field for numeric values', display_order: 11 },
+  { id: 'ft_15', name: 'currency', label: 'Currency', category: 'Number', description: 'A field for monetary values', display_order: 12 },
+  { id: 'ft_16', name: 'percent', label: 'Percent', category: 'Number', description: 'A field for percentage values', display_order: 13 },
+  { id: 'ft_24', name: 'color_picker', label: 'Color picker', category: 'Other', description: 'A field for selecting colors', display_order: 14 },
+]

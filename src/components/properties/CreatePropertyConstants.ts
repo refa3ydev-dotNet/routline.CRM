@@ -1,0 +1,46 @@
+export const STEPS = [
+  { id: "details", label: "Details", labelKey: "props.details" as const, description: "Name and description", descriptionKey: "props.step.detailsHint" as const },
+  { id: "field-type", label: "Field type", labelKey: "props.fieldType" as const, description: "How data is entered", descriptionKey: "props.step.fieldHint" as const },
+  { id: "rules", label: "Rules", labelKey: "props.rules" as const, description: "Validation and visibility", descriptionKey: "props.step.rulesHint" as const },
+  { id: "manage-access", label: "Manage access", labelKey: "props.manageAccess" as const, description: "Permissions", descriptionKey: "users.permissionsTitlePlain" as const },
+  { id: "preview", label: "Preview", labelKey: "appearance.preview" as const, description: "Review and create", descriptionKey: "props.step.previewHint" as const },
+];
+
+export const CALC_DATE_PROPERTIES = [
+  'Close Date', 'Create Date', 'Date of last meeting booked in meetings tool',
+  'First Conversion Date', 'First Deal Created Date', 'Time First Seen',
+  'Last Activity Date', 'Last Contacted', 'Last Modified Date',
+];
+
+export const FORMULA_FUNCTIONS = [
+  { name: 'abs', description: 'Get the absolute value of the given number', descriptionKey: "props.fn.abs" as const },
+  { name: 'add_time', description: 'Adds the given time to the base time, controlled by the provided unit', descriptionKey: "props.fn.add_time" as const },
+  { name: 'concatenate', description: 'Combine between 2 and 100 string values', descriptionKey: "props.fn.concatenate" as const },
+  { name: 'contains', description: 'Determine if a string is found within a piece of text', descriptionKey: "props.fn.contains" as const },
+  { name: 'currency_decimal_places', description: 'Get the number of decimal places for a currency', descriptionKey: "props.fn.currency_decimal_places" as const },
+  { name: 'dated_exchange_rate', description: 'Get the value of an exchange rate at the given time', descriptionKey: "props.fn.dated_exchange_rate" as const },
+  { name: 'euler', description: "Returns the Euler's number value", descriptionKey: "props.fn.euler" as const },
+  { name: 'exchange_rate', description: 'Get the most recent exchange rate', descriptionKey: "props.fn.exchange_rate" as const },
+  { name: 'if', description: 'Set up a conditional expression', descriptionKey: "props.fn.if" as const },
+  { name: 'is_known', description: 'Determine if a value is known for the token', descriptionKey: "props.fn.is_known" as const },
+  { name: 'last_updated', description: 'Get the date of when the token was last updated', descriptionKey: "props.fn.last_updated" as const },
+  { name: 'lowercase', description: 'Change all characters to lowercase', descriptionKey: "props.fn.lowercase" as const },
+  { name: 'max', description: 'Get the maximum of 2 to 100 numbers', descriptionKey: "props.fn.max" as const },
+  { name: 'min', description: 'Get the minimum of 2 to 100 numbers', descriptionKey: "props.fn.min" as const },
+  { name: 'month', description: 'Get the numeric month of a given date', descriptionKey: "props.fn.month" as const },
+  { name: 'number_to_string', description: 'Convert a number to a string', descriptionKey: "props.fn.number_to_string" as const },
+  { name: 'pipeline_probability', description: 'Get the probability of a pipeline stage', descriptionKey: "props.fn.pipeline_probability" as const },
+  { name: 'power', description: 'Raise one number to the value of another number', descriptionKey: "props.fn.power" as const },
+  { name: 'round_down', description: 'Round a number down to a specified precision', descriptionKey: "props.fn.round_down" as const },
+  { name: 'round_nearest', description: 'Round a number to a specified precision', descriptionKey: "props.fn.round_nearest" as const },
+  { name: 'round_up', description: 'Round a number up to a specified precision', descriptionKey: "props.fn.round_up" as const },
+  { name: 'sqrt', description: 'Get the square root of the given number', descriptionKey: "props.fn.sqrt" as const },
+  { name: 'starts_with', description: 'Determine if a piece of text starts with a given string', descriptionKey: "props.fn.starts_with" as const },
+  { name: 'string_length', description: 'Returns the length of the given string', descriptionKey: "props.fn.string_length" as const },
+  { name: 'string_to_number', description: 'Convert a string to a number', descriptionKey: "props.fn.string_to_number" as const },
+  { name: 'subtract_time', description: 'Subtracts the given time from the base time, controlled by the provided unit', descriptionKey: "props.fn.subtract_time" as const },
+  { name: 'time_between', description: 'Get the difference between two dates', descriptionKey: "props.fn.time_between" as const },
+  { name: 'time_between_exclude_weekends', description: 'Get the difference between two dates, excluding weekends, based on your account time zone', descriptionKey: "props.fn.time_between_exclude_weekends" as const },
+  { name: 'uppercase', description: 'Change all characters to uppercase', descriptionKey: "props.fn.uppercase" as const },
+  { name: 'year', description: 'Get the numeric year of a given date', descriptionKey: "props.fn.year" as const },
+];

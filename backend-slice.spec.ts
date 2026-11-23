@@ -1,0 +1,36 @@
+import { test, expect } from '@playwright/test'
+
+test.use({ baseURL: 'http://127.0.0.1:3000' })
+
+test('register, persist a contact, recover session, and switch isolated workspaces', async ({ page }) => {
+  test.setTimeout(120000)
+  const suffix = Date.now().toString(36)
+  const workspace = `Browser workspace ${suffix}`
+  const contact = `Browser Contact ${suffix}`
+  await page.goto('/register', { waitUntil: 'domcontentloaded' })
+  await page.getByLabel('First name', { exact: true }).fill('Browser')
+  await page.getByLabel('Last name', { exact: true }).fill('User')
+  await page.getByLabel('Workspace name', { exact: true }).fill(workspace)
+  await page.getByLabel('Email', { exact: true }).fill(`browser-${suffix}@example.test`)
+  await page.getByLabel('Password', { exact: true }).fill('Browser-Password-123!')
+  await page.getByRole('button', { name: 'Create account', exact: true }).click()
+  await expect(page).toHaveURL(/\/contacts$/)
+  await page.getByRole('button', { name: 'Create contact', exact: true }).click()
+  const sheet = page.getByRole('dialog')
+  await sheet.getByLabel(/^First name/).fill(contact)
+  await sheet.getByLabel(/^Email/).fill(`contact-${suffix}@example.test`)
+  await sheet.getByRole('button', { name: 'Create', exact: true }).click()
+  await expect(sheet).not.toBeVisible()
+  await expect(page.getByText(contact, { exact: true })).toBeVisible()
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  await expect(page.getByText(contact, { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Create workspace', exact: true }).click()
+  await page.getByLabel('New workspace name').fill(`Empty workspace ${suffix}`)
+  await page.getByRole('button', { name: 'Create', exact: true }).click()
+  await expect(page.getByRole('combobox', { name: 'Workspace', exact: true })).toHaveValue(/.+/)
+  await expect(page.getByText(contact, { exact: true })).not.toBeVisible()
+  await page.getByRole('combobox', { name: 'Workspace', exact: true }).selectOption({ label: workspace })
+  await expect(page.getByText(contact, { exact: true })).toBeVisible()
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  await expect(page.getByText(contact, { exact: true })).toBeVisible()
+})

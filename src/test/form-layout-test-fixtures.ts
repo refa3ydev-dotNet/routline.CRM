@@ -1,0 +1,137 @@
+import type { FormLayoutField, FormLayoutObjectType, FormLayoutSnapshot } from "@/services/form-layouts"
+
+function field(
+  id: string,
+  label: string,
+  field_type: string,
+  payload_key: string,
+  options?: Partial<FormLayoutField>
+): FormLayoutField {
+  return {
+    id,
+    label,
+    field_type,
+    payload_key,
+    storage_kind: "system",
+    required: false,
+    locked_required: false,
+    selected: true,
+    supported: true,
+    unsupported_reason: null,
+    property_id: null,
+    group_name: "general",
+    configuration: null,
+    ...options,
+  }
+}
+
+export const DEFAULT_LAYOUT_FIELDS: Record<FormLayoutObjectType, FormLayoutField[]> = {
+  contact: [
+    field("first_name", "First name", "text", "first_name", { required: true, locked_required: true }),
+    field("last_name", "Last name", "text", "last_name"),
+    field("email", "Email", "email", "email"),
+    field("phone", "Phone number", "tel", "phone"),
+    field("owner_id", "Contact owner", "owner", "owner_id"),
+    field("lifecycle_stage", "Lifecycle stage", "lifecycle", "lifecycle_stage"),
+    field("lead_status", "Lead status", "select", "lead_status"),
+    field("marketing_status", "Marketing status", "select", "marketing_status"),
+    field("email_legal_basis", "Legal basis for processing contact's data", "select", "gdpr_legal_basis"),
+  ],
+  company: [
+    field("domain", "Company domain name", "text", "domain"),
+    field("name", "Company name", "text", "name", { required: true, locked_required: true }),
+    field("city", "City", "text", "city"),
+    field("industry", "Industry", "text", "industry"),
+    field("lifecycle_stage", "Lifecycle stage", "lifecycle", "lifecycle_stage"),
+    field("owner_id", "Company owner", "owner", "owner_id"),
+  ],
+  deal: [
+    field("deal_name", "Deal name", "text", "title", { required: true, locked_required: true }),
+    field("pipeline", "Pipeline", "pipeline", "pipeline_id", { required: true, locked_required: true }),
+    field("deal_stage", "Deal stage", "deal_stage", "stage_id", { required: true, locked_required: true }),
+    field("amount", "Amount", "number", "amount"),
+    field("close_date", "Close date", "date", "close_date"),
+    field("deal_owner", "Deal owner", "owner", "owner_id"),
+    field("deal_type", "Deal type", "deal_type", "deal_type"),
+    field("priority", "Priority", "priority", "priority"),
+  ],
+  ticket: [
+    field("ticket_name", "Ticket name", "text", "subject", { required: true, locked_required: true }),
+    field("pipeline", "Pipeline", "ticket_pipeline", "pipeline", { required: true }),
+    field("ticket_status", "Ticket status", "ticket_status", "status", { required: true }),
+    field("priority", "Priority", "ticket_priority", "priority"),
+    field("source", "Source", "ticket_source", "source"),
+    field("ticket_owner", "Ticket owner", "owner", "owner_id"),
+    field("ticket_description", "Ticket description", "textarea", "description"),
+    field("category", "Category", "text", "category"),
+    field("resolution", "Resolution", "text", "resolution"),
+    field("assigned_teams", "Assigned Teams", "text", "assigned_teams"),
+    field("close_date", "Close date", "date", "close_date"),
+  ],
+  task: [
+    field("title", "Title", "text", "title", { required: true, locked_required: true }),
+    field("task_type", "Task Type", "task_type", "task_type"),
+    field("priority", "Priority", "task_priority", "priority"),
+    field("owner_id", "Assigned To", "owner", "owner_id"),
+    field("queue", "Queue", "task_queue", "queue"),
+    field("due_date", "Due Date", "date", "due_date"),
+    field("due_time", "Due Time", "time", "due_time"),
+    field("repeat", "Repeat", "checkbox", "repeat"),
+    field("reminder", "Reminder", "task_reminder", "reminder"),
+    field("description", "Notes", "richtext", "description"),
+    field("contact_id", "Contact", "contact", "contact_id"),
+    field("company_id", "Company", "company", "company_id"),
+    field("deal_id", "Deal", "deal", "deal_id"),
+  ],
+  order: [
+    field("title", "Order name", "text", "title", { required: true, locked_required: true }),
+    field("status", "Status", "order_status", "status", { required: true }),
+    field("stage", "Stage", "order_stage", "stage", { required: true }),
+    field("currency", "Currency", "currency", "currency"),
+    field("order_date", "Order date", "date", "order_date"),
+    field("due_date", "Due date", "date", "due_date"),
+    field("owner_id", "Order owner", "owner", "owner_id"),
+    field("payment_terms", "Payment terms", "text", "payment_terms"),
+    field("contact_id", "Contact", "contact", "contact_id"),
+    field("company_id", "Company", "company", "company_id"),
+    field("deal_id", "Deal", "deal", "deal_id"),
+    field("line_items", "Line items", "line_items", "line_items"),
+    field("discount", "Order discount", "number", "discount"),
+    field("shipping", "Shipping", "number", "shipping"),
+    field("source", "Source", "text", "source"),
+    field("billing_address", "Billing address", "text", "billing_address"),
+    field("shipping_address", "Shipping address", "text", "shipping_address"),
+    field("order_description", "Order description", "textarea", "notes"),
+  ],
+  product: [
+    field("name", "Product name", "text", "name", { required: true, locked_required: true }),
+    field("sku", "SKU", "text", "sku"),
+    field("product_type", "Product type", "product_type", "product_type"),
+    field("status", "Status", "product_status", "status"),
+    field("product_description", "Description", "textarea", "product_description"),
+    field("unit_price", "Unit price", "number", "unit_price"),
+    field("unit_cost", "Unit cost", "number", "unit_cost"),
+    field("billing_frequency", "Billing frequency", "billing_frequency", "billing_frequency"),
+    field("owner_id", "Product owner", "owner", "owner_id"),
+    field("url", "URL", "url", "url"),
+    field("product_folder", "Folder", "text", "product_folder"),
+  ],
+}
+
+export function makeFormLayoutSnapshot(
+  objectType: FormLayoutObjectType,
+  overrides?: Partial<FormLayoutSnapshot>
+): FormLayoutSnapshot {
+  const defaults = DEFAULT_LAYOUT_FIELDS[objectType]
+  return {
+    object_type: objectType,
+    groups: defaults,
+    default_groups: defaults,
+    catalog: defaults,
+    version: "1",
+    source: "default",
+    can_manage: true,
+    authorization_revision: 1,
+    ...overrides,
+  }
+}
