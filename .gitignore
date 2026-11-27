@@ -40,6 +40,8 @@ tmp/
 
 # vercel & build caches
 .vercel
+.open-next/
+.wrangler/
 *.tsbuildinfo
 .turbo/
 .eslintcache
