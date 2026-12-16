@@ -11,6 +11,7 @@ import {
 
 import { useAuth } from "@/hooks/use-auth"
 import { useRealtimeRecords } from "@/hooks/use-realtime-records"
+import { getApiCacheGeneration } from "@/lib/http-api"
 import {
   dashboardService,
   type DashboardCodeSliceChartSection,
@@ -106,7 +107,7 @@ export function formatPeriodRange(
   w: PeriodWindow,
   language = "en"
 ): string {
-  if (key === "all_time") return applicationText(language, "All time")
+  if (key === "all_time") return codeLabel(language, "All Time", "All time")
   if (!w.from) return applicationText(language, "Custom Range")
   const locale = language === "ar" ? "ar-EG-u-nu-latn" : "en-US"
   const fmt = new Intl.DateTimeFormat(locale, {
@@ -652,17 +653,78 @@ function toServiceError(err: unknown, fallback: string): ServiceError {
   return { message: fallback }
 }
 
+const OVERVIEW_CACHE_TTL_MS = 3 * 60 * 1000
+const OVERVIEW_CACHE_MAX_ENTRIES = 12
+
+interface CachedOverviewEntry {
+  workspaceId: string
+  data: DashboardOverview
+  cachedAt: number
+}
+
+const overviewMemoryCache = new Map<string, CachedOverviewEntry>()
+
+function makeOverviewCacheKey(
+  userId: string | null,
+  workspaceId: string | null,
+  period: DashboardPeriod
+): string | null {
+  if (!workspaceId) return null
+  return `${getApiCacheGeneration()}:${userId ?? "anon"}:${workspaceId}:${period}`
+}
+
+function readCachedOverview(cacheKey: string | null): DashboardOverview | null {
+  if (!cacheKey) return null
+  const entry = overviewMemoryCache.get(cacheKey)
+  if (!entry) return null
+  if (Date.now() - entry.cachedAt > OVERVIEW_CACHE_TTL_MS) {
+    overviewMemoryCache.delete(cacheKey)
+    return null
+  }
+  return entry.data
+}
+
+function writeCachedOverview(cacheKey: string | null, workspaceId: string, data: DashboardOverview) {
+  if (!cacheKey) return
+  overviewMemoryCache.delete(cacheKey)
+  overviewMemoryCache.set(cacheKey, { workspaceId, data, cachedAt: Date.now() })
+  while (overviewMemoryCache.size > OVERVIEW_CACHE_MAX_ENTRIES) {
+    const oldestKey = overviewMemoryCache.keys().next().value
+    if (oldestKey === undefined) break
+    overviewMemoryCache.delete(oldestKey)
+  }
+}
+
+export function clearDashboardOverviewCache(workspaceId?: string) {
+  if (!workspaceId) {
+    overviewMemoryCache.clear()
+    return
+  }
+  for (const [key, entry] of overviewMemoryCache.entries()) {
+    if (entry.workspaceId === workspaceId) {
+      overviewMemoryCache.delete(key)
+    }
+  }
+}
+
 export function useDashboardData(
   period: DashboardPeriod,
   language = "en"
 ): DashboardData {
-  const { workspaceId } = useAuth()
+  const { workspaceId, user } = useAuth()
+  const userId = user?.id ?? null
   const { localRanges, customRanges, setLocalRange } = useDateFilter()
 
+  const overviewCacheKey = makeOverviewCacheKey(userId, workspaceId ?? null, period)
+
   const [reloadKey, setReloadKey] = React.useState(0)
-  const [overviewState, setOverviewState] = React.useState<KeyedQueryState<DashboardOverview>>(
-    () => emptyKeyedState()
-  )
+  const [overviewState, setOverviewState] = React.useState<KeyedQueryState<DashboardOverview>>(() => {
+    const cached = readCachedOverview(overviewCacheKey)
+    if (workspaceId && cached) {
+      return { key: workspaceId, data: cached, error: null, loading: true }
+    }
+    return emptyKeyedState()
+  })
 
   const [pipelineState, setPipelineState] = React.useState<KeyedQueryState<DashboardPipelineChartSection>>(
     () => emptyKeyedState()
@@ -723,6 +785,7 @@ export function useDashboardData(
       overdueSeqRef.current += 1
       recentSeqRef.current += 1
 
+      clearDashboardOverviewCache(key)
       setOverviewState({
         key,
         data: null,
@@ -746,6 +809,7 @@ export function useDashboardData(
 
   const handleResourcePermissionDenied = React.useCallback(
     (key: string, resource: DashboardSectionResource) => {
+      clearDashboardOverviewCache(key)
       const domain = toPermissionDomain(resource)
       // Any overview request already started at or before this denial must never lift the block.
       const nextOverviewSeq = overviewSeqRef.current + 1
@@ -818,6 +882,8 @@ export function useDashboardData(
     const seq = ++overviewSeqRef.current
     const controller = new AbortController()
     const key = workspaceId
+    const cacheKey = makeOverviewCacheKey(userId, workspaceId, period)
+    const cached = readCachedOverview(cacheKey)
     overviewInFlightRef.current = true
     pendingOverviewAfterInFlightRef.current = null
 
@@ -825,7 +891,7 @@ export function useDashboardData(
       if (controller.signal.aborted || seq !== overviewSeqRef.current) return
       setOverviewState((prev) => ({
         key,
-        data: prev.key === key ? prev.data : null,
+        data: prev.key === key && prev.data ? prev.data : cached,
         error: prev.key === key ? prev.error : null,
         loading: true,
       }))
@@ -854,6 +920,7 @@ export function useDashboardData(
           }
           return
         }
+        writeCachedOverview(cacheKey, key, res.data)
         setForbiddenResources((prev) => {
           if (prev.key !== key) return emptyForbiddenResources(key)
           const clearSeq = forbiddenClearSeqRef.current
@@ -905,7 +972,7 @@ export function useDashboardData(
         pendingOverviewAfterInFlightRef.current = null
       }
     }
-  }, [workspaceId, period, reloadKey, clearAllOnAuthFailure])
+  }, [userId, workspaceId, period, reloadKey, clearAllOnAuthFailure])
 
   // 2. Independent chart override fetches
   const dealsChartKey = React.useMemo(() => {

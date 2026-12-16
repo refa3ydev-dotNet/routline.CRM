@@ -102,7 +102,12 @@ export function ConfiguredTaskFields({
         error={errors[field.id]}
       >
         <Select dir={resolvedDir} value={strVal || undefined} onValueChange={(v) => onChange(field.id, v)}>
-          <SelectTrigger id={field.id} dir={resolvedDir} className="h-10">
+          <SelectTrigger
+            id={field.id}
+            dir={resolvedDir}
+            aria-invalid={Boolean(errors[field.id]) || undefined}
+            className={cn("h-10", errors[field.id] && "border-destructive focus:ring-destructive/20")}
+          >
             <SelectValue placeholder={placeholder} />
           </SelectTrigger>
           <SelectContent dir={resolvedDir} position="popper" sideOffset={4}>
@@ -135,6 +140,7 @@ export function ConfiguredTaskFields({
               <Input
                 id="task-title"
                 name="title"
+                aria-invalid={Boolean(error) || undefined}
                 value={typeof value === "string" ? value : ""}
                 onChange={(e) => onChange(field.id, e.target.value)}
                 placeholder={titlePlaceholder ?? text("Enter task title")}
@@ -178,7 +184,12 @@ export function ConfiguredTaskFields({
         if (field.id === "repeat") {
           return (
             <FormField key={field.id} label={label} required={required} error={error}>
-              <label className="flex items-center gap-2.5 h-10 px-3 rounded-md border border-border cursor-pointer">
+              <label
+                className={cn(
+                  "flex items-center gap-2.5 h-10 px-3 rounded-md border cursor-pointer",
+                  error ? "border-destructive" : "border-border"
+                )}
+              >
                 <Checkbox
                   checked={Boolean(value)}
                   onCheckedChange={(checked) => onChange(field.id, Boolean(checked))}
@@ -252,7 +263,12 @@ export function ConfiguredTaskFields({
                 value={strVal}
                 onValueChange={(v) => onChange(field.id, v === "none" ? "" : v)}
               >
-                <SelectTrigger id={field.id} dir={resolvedDir} className="h-9">
+                <SelectTrigger
+                  id={field.id}
+                  dir={resolvedDir}
+                  aria-invalid={Boolean(error) || undefined}
+                  className={cn("h-9", error && "border-destructive focus:ring-destructive/20")}
+                >
                   <SelectValue placeholder={text("None")} />
                 </SelectTrigger>
                 <SelectContent dir={resolvedDir} position="popper" sideOffset={4}>

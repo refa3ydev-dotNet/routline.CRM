@@ -61,6 +61,10 @@ import { callsService } from "@/services/calls"
 import { ordersService, type OrderWithLineItems } from "@/lib/services/orders-service"
 import { useAuth } from "@/hooks/use-auth"
 import { AddTicketSheet } from "@/app/contacts/[id]/add-ticket-sheet"
+import { RefusedWrite, draftOf, reportRecordWriteError } from "@/lib/record-write-error"
+import { canCompareCompany, companyFieldCaption, openCompanyCompare } from "@/app/companies/company-conflict-compare"
+import { ordersService as canonicalOrdersService } from "@/services/orders"
+import type { ServiceError } from "@/lib/types/crm"
 import { useRealtime } from "@/hooks/use-realtime"
 import { activityCommentsService } from "@/services/activity-comments"
 import { authService } from "@/services/auth"
@@ -144,6 +148,11 @@ interface RecordPreviewPanelProps extends CrmDisplayProps {
   onOpenChange: (open: boolean) => void
   onSuccess?: () => void
   refreshSignal?: number
+  /**
+   * Companies only: whether the member may edit this record. Fields of a record it refuses are shown
+   * read-only. Every record is editable when omitted.
+   */
+  canEditRecord?: (record: { owner_id?: string | null }) => boolean
 }
 
 const ROUTE_MAP: Record<RecordType, string> = {
@@ -171,6 +180,7 @@ export function RecordPreviewPanel({
   language,
   dir,
   refreshSignal,
+  canEditRecord,
 }: RecordPreviewPanelProps) {
   // Only the contacts and companies lists pass a language today, so every other list that mounts
   // this panel keeps exactly the English copy it rendered before.
@@ -380,6 +390,7 @@ export function RecordPreviewPanel({
               workspaceId={workspaceId}
               setData={setData}
               text={text}
+              canEditRecord={canEditRecord}
             />
 
             {/* Section C2: Note Comments (only for notes) */}
@@ -732,6 +743,65 @@ function getActionsForType(recordType: RecordType): { label: string; icon: React
 
 /* ── Section C: Key Information ─────────────────────────── */
 
+/** The sentence shown when a save fails without a reason of its own. */
+const SAVE_FAILED_KEY: Record<RecordType, string> = {
+  company: "Failed to update company",
+  contact: "Failed to update contact",
+  deal: "Failed to update deal",
+  task: "Failed to update task",
+  ticket: "Failed to update ticket",
+  note: "Failed to update note",
+  call: "Failed to update call",
+  order: "Failed to update order",
+  product: "Failed to update product",
+}
+
+type PanelWriteResult = { data: Record<string, unknown> | null; error: ServiceError | null }
+
+/** Reads the panel's record the same way the panel first loaded it. */
+async function readPanelRecord(recordType: RecordType, id: string, workspaceId: string): Promise<{ data: unknown; error: unknown } | null> {
+  switch (recordType) {
+    case "company": return companiesService.getById(id, workspaceId)
+    case "contact": return contactsService.getById(id, workspaceId)
+    case "deal": return dealsService.getById(id, workspaceId)
+    case "task": return tasksService.getById(id)
+    case "note": return notesService.getById(id, workspaceId)
+    case "call": return callsService.getById(id, workspaceId)
+    case "ticket": return ticketsService.getById(id, workspaceId)
+    case "product": return productsService.getById(id)
+    case "order": return ordersService.get(id, workspaceId)
+  }
+}
+
+/**
+ * Writes a patch to the panel's record with the version the panel shows. Every service answers with
+ * its ServiceError, so a version conflict (412) is told apart from any other refusal.
+ */
+async function writePanelRecord(
+  recordType: RecordType,
+  id: string,
+  patch: Record<string, unknown>,
+  workspaceId: string,
+  record: { version?: string | null } | null | undefined,
+): Promise<PanelWriteResult> {
+  const version = record?.version ?? undefined
+  const ifMatch = { ifMatch: version ? `"${version}"` : undefined }
+  const result = await (async () => {
+    switch (recordType) {
+      case "company": return companiesService.update(id, patch as Partial<Company>, workspaceId, ifMatch)
+      case "contact": return contactsService.update(id, patch as Partial<Contact>, workspaceId, ifMatch)
+      case "deal": return dealsService.update(id, patch as Partial<Deal>, workspaceId, ifMatch)
+      case "ticket": return ticketsService.update(id, patch, workspaceId, version)
+      case "call": return callsService.update(id, patch, workspaceId, version)
+      case "note": return notesService.update(id, patch, workspaceId, version)
+      case "task": return tasksService.update(id, patch, version)
+      case "product": return productsService.update(id, patch as Partial<Product>, version)
+      case "order": return canonicalOrdersService.update(id, patch, workspaceId, version)
+    }
+  })()
+  return { data: (result.data as Record<string, unknown> | null) ?? null, error: result.error ?? null }
+}
+
 function PreviewKeyInformation({
   recordType,
   data,
@@ -744,6 +814,7 @@ function PreviewKeyInformation({
   text,
   language = 'en',
   dir,
+  canEditRecord,
 }: {
   recordType: RecordType
   data: any
@@ -754,6 +825,7 @@ function PreviewKeyInformation({
   workspaceId?: string | null
   setData?: (updater: (prev: any) => any) => void
   text: TextFn
+  canEditRecord?: (record: { owner_id?: string | null }) => boolean
 } & CrmDisplayProps) {
   const [ownerOptions, setOwnerOptions] = React.useState<FieldOption[]>([])
 
@@ -780,127 +852,77 @@ function PreviewKeyInformation({
     }
   }, [recordType, workspaceId, hasOwnerField])
 
+  // A record the member may not edit shows every field read-only; the server still checks each write.
+  const recordEditable = recordType !== "company" || !canEditRecord || canEditRecord(data)
   const fields = getKeyFields(recordType, data, text, ownerOptions, language)
+    .map(field => recordEditable ? field : { ...field, editable: false })
+
+  // Reads the record again after a refused save, without the loading skeleton: an open editor and its
+  // draft stay on screen and show the newer saved value beside it.
+  const reloadRecordQuietly = React.useCallback(async () => {
+    if (!recordId || !workspaceId || !setData) return
+    const res = await readPanelRecord(recordType, recordId, workspaceId)
+    if (res && !res.error && res.data) setData(() => res.data)
+  }, [recordType, recordId, workspaceId, setData])
+
+  /**
+   * Saves one or more fields of the panel's record with the version on screen, so a newer change by
+   * someone else answers 412 instead of being overwritten. A refusal is reported in the user's
+   * language (a version conflict keeps its notice with the unsaved value and a Reload action) and then
+   * thrown as RefusedWrite, so a typed field keeps the refused value beside its reason.
+   */
+  const saveRecordField = React.useCallback(async (patch: Record<string, unknown>, label?: string) => {
+    if (!recordId || !workspaceId || !setData) return
+    const fallback = text(SAVE_FAILED_KEY[recordType])
+    if (recordType === "company" && canEditRecord && !canEditRecord(data)) {
+      const denied = text("You don't have permission to edit companies")
+      toast.error(denied)
+      throw new RefusedWrite(denied)
+    }
+    let res: PanelWriteResult
+    try {
+      res = await writePanelRecord(recordType, recordId, patch, workspaceId, data)
+    } catch (failure: unknown) {
+      const message = failure instanceof Error && failure.message ? failure.message : fallback
+      toast.error(message)
+      throw new RefusedWrite(message)
+    }
+    if (res.error) {
+      const [field, value] = Object.entries(patch)[0] ?? []
+      const draft = draftOf(value)
+      const reload = () => void reloadRecordQuietly()
+      // A company page mounts the comparison (C3); other records keep Reload alone.
+      const compare = recordType === "company" && field && canCompareCompany()
+        ? () => openCompanyCompare({ companyId: recordId, workspaceId, field, draft, onReload: reload,
+            label: label || companyFieldCaption(text, field) })
+        : undefined
+      throw new RefusedWrite(reportRecordWriteError({ error: res.error, language, text, fallback,
+        draft, onReload: reload, onCompare: compare }))
+    }
+    // Adopt the saved row and its new version, so the next edit is not refused as stale. Fields the
+    // panel read with the record (an order's line items) stay when the write answers without them.
+    const saved = res.data
+    setData((prev: Record<string, unknown> | null) => saved ? { ...(prev ?? {}), ...saved } : prev ? { ...prev, ...patch } : prev)
+    toast.success(text("Field updated"))
+  }, [recordId, workspaceId, setData, recordType, canEditRecord, data, text, language, reloadRecordQuietly])
 
   const handleFieldSave = React.useCallback(
-    async (fieldKey: string, newValue: string | number | null) => {
-      if (!recordId || !workspaceId || !setData) return
+    async (fieldKey: string, newValue: string | number | null, label?: string) => {
       const val = newValue === "" ? null : newValue
       // For the toggle (completed) field, convert to boolean for the API
       const apiVal = fieldKey === "completed" || fieldKey === "repeat" ? (val === 1 || val === "true") : val
-      let error: any = null
-
-      switch (recordType) {
-        case "company": {
-          const res = await companiesService.update(recordId, { [fieldKey]: apiVal } as any, workspaceId)
-          error = res.error
-          break
-        }
-        case "contact": {
-          const res = await contactsService.update(recordId, { [fieldKey]: apiVal } as any, workspaceId)
-          error = res.error
-          break
-        }
-        case "deal": {
-          const res = await dealsService.update(recordId, { [fieldKey]: apiVal } as any, workspaceId)
-          error = res.error
-          break
-        }
-        case "ticket": {
-          const res = await ticketsService.update(recordId, { [fieldKey]: apiVal } as any, workspaceId, (data as any)?.version)
-          error = res.error
-          if (!res.error && res.data) {
-            setData(res.data as any)
-          }
-          break
-        }
-        case "call": {
-          const res = await callsService.update(recordId, { [fieldKey]: apiVal } as any, workspaceId, (data as any)?.version)
-          if (!res.error && res.data) {
-            setData(res.data as any)
-          }
-          error = res.error
-          break
-        }
-        case "task": {
-          const res = await tasksService.update(recordId, { [fieldKey]: apiVal } as any, (data as any)?.version)
-          error = res.error
-          if (!error && res.data) {
-            setData(res.data as any)
-          }
-          break
-        }
-        case "note": {
-          const res = await notesService.update(recordId, { [fieldKey]: apiVal } as any, workspaceId, (data as any)?.version)
-          error = res.error
-          if (!error && res.data) {
-            setData(res.data as any)
-          }
-          break
-        }
-        case "product": {
-          const res = await productsService.update(recordId, { [fieldKey]: apiVal } as any, (data as any)?.version)
-          error = res.error
-          if (!error && res.data) {
-            setData(res.data as any)
-          }
-          break
-        }
-        case "order": {
-          try {
-            const updated = await ordersService.update(
-              recordId,
-              { [fieldKey]: apiVal } as any,
-              (data as any)?.version ?? workspaceId
-            )
-            if (updated) setData(updated as any)
-          } catch (e: any) {
-            error = { message: e.message }
-          }
-          break
-        }
-      }
-
-      if (error) throw error
-      setData((prev: any) => prev ? { ...prev, [fieldKey]: apiVal } : prev)
-      toast.success(text("Field updated"))
+      await saveRecordField({ [fieldKey]: apiVal }, label)
     },
-    [recordId, workspaceId, setData, recordType, text, data]
+    [saveRecordField]
   )
 
   const handleLifecycleSave = React.useCallback(
     async (newStage: string) => {
-      if (!recordId || !workspaceId || !setData) return
-      let error: any = null
-
-      switch (recordType) {
-        case "contact": {
-          const res = await contactsService.update(recordId, { lifecycle_stage: newStage } as any, workspaceId)
-          error = res.error
-          break
-        }
-        case "deal": {
-          const res = await dealsService.update(recordId, { lifecycle_stage: newStage } as any, workspaceId)
-          error = res.error
-          break
-        }
-        case "ticket": {
-          const res = await ticketsService.update(recordId, { lifecycle_stage: newStage } as any, workspaceId, (data as any)?.version)
-          error = res.error
-          if (!res.error && res.data) {
-            setData(res.data as any)
-          }
-          break
-        }
-        default:
-          return
-      }
-
-      if (error) throw error
-      setData((prev: any) => prev ? { ...prev, lifecycle_stage: newStage } : prev)
-      toast.success(text("Field updated"))
+      if (!["company", "contact", "deal", "ticket"].includes(recordType)) return
+      // The dropdown shows the saved stage again by itself; the refusal was already reported.
+      await saveRecordField({ lifecycle_stage: newStage }).catch(() => undefined)
     },
-    [recordId, workspaceId, setData, recordType, text]
+    [recordType, saveRecordField]
   )
 
   // Reset note expansion when record changes
@@ -1018,6 +1040,7 @@ function PreviewKeyInformation({
                     editable={field.editable}
                     selectWidth="full"
                     pillStyle="tinted"
+                    keepDraftOnError
                     triggerClassName="rounded-lg border-border/70 bg-background px-2.5 shadow-none"
                     trailingAction={copyValue ? <CopyValueButton value={copyValue} text={text} /> : undefined}
                     renderReadonly={
@@ -1028,7 +1051,7 @@ function PreviewKeyInformation({
                           : undefined
                     }
                     onSave={async (newValue) => {
-                      await handleFieldSave(field.key, newValue)
+                      await handleFieldSave(field.key, newValue, field.label)
                     }}
                   />
                 )}

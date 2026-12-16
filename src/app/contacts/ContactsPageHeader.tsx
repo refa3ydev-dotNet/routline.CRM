@@ -7,15 +7,27 @@ import { CrmPageHeader } from "@/components/crm/CrmPageLayout"
 import { CrmTabs } from "@/components/crm/CrmTabs"
 import { displayText, type CrmDisplayProps } from "@/lib/application-i18n"
 
+export interface ContactTabItem {
+  id: string
+  label: string
+  closable?: boolean
+  count?: number
+  canRename?: boolean
+  canReorder?: boolean
+  showCount?: boolean
+  color?: string
+}
+
 interface ContactsPageHeaderProps extends CrmDisplayProps {
   canCreate: boolean
   setCreateContactOpen: (open: boolean) => void
-  tabItems: Array<{ id: string; label: string; closable?: boolean; count?: number }>
+  tabItems: ContactTabItem[]
   activeTab: string
   setActiveTab: (tab: string) => void
   handleTabClose: (id: string) => void
   handleTabReorder: (newTabs: { id: string; label: string; closable?: boolean }[]) => void
   handleAddTab: () => void
+  addViewDisabled?: boolean
   onRenameTab?: (id: string, newName: string) => void
   onColorChangeTab?: (id: string, color: string) => void
 }
@@ -29,6 +41,7 @@ export function ContactsPageHeader({
   handleTabClose,
   handleTabReorder,
   handleAddTab,
+  addViewDisabled,
   onRenameTab,
   onColorChangeTab,
   language,
@@ -62,6 +75,8 @@ export function ContactsPageHeader({
         onTabClose={handleTabClose}
         onReorder={handleTabReorder}
         onAddTab={handleAddTab}
+        addDisabled={addViewDisabled}
+        maxItems={1004}
         onRenameTab={onRenameTab}
         onColorChangeTab={onColorChangeTab}
         className="ms-0"

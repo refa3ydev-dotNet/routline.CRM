@@ -1004,7 +1004,7 @@ export default function OrdersPage() {
       },
       {
         key: 'open',
-        label: text('Open'),
+        label: text('Open orders'),
         color: 'text-status-info',
         filterFn: () => true,
         displayValue: () => formatCount(language, counts.open),

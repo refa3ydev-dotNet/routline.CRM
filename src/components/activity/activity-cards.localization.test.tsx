@@ -15,7 +15,10 @@ vi.mock("@/hooks/use-auth", () => ({
 }))
 vi.mock("@/hooks/use-realtime", () => ({ useRealtime: () => undefined }))
 vi.mock("@/services/auth", () => ({
-  authService: { getCurrentUser: async () => ({ data: { id: "user" }, error: null }) },
+  authService: {
+    getCurrentUser: async () => ({ data: { id: "user" }, error: null }),
+    listProfiles: async () => ({ data: [], error: null }),
+  },
 }))
 vi.mock("@/services/activity-comments", () => ({
   activityCommentsService: {

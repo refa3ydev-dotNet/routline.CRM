@@ -228,8 +228,10 @@ export default function ViewUserPage() {
                 <Input value={user.name} readOnly className={readOnlyClass} tabIndex={-1} />
               </div>
               <div className="space-y-1.5">
-                <label className={labelClass}>{superAdminText(language, "users.col.email")}</label>
-                <Input value={user.email} readOnly dir="ltr" className={readOnlyClass} tabIndex={-1} />
+                <label htmlFor="user-detail-email" className={labelClass}>
+                  {superAdminText(language, "users.col.email")}
+                </label>
+                <Input id="user-detail-email" value={user.email} readOnly dir="ltr" className={readOnlyClass} tabIndex={-1} />
               </div>
             </div>
 
@@ -258,8 +260,11 @@ export default function ViewUserPage() {
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="space-y-1.5">
-                <label className={labelClass}>{superAdminText(language, "users.col.lastSeen")}</label>
+                <label htmlFor="user-detail-last-seen" className={labelClass}>
+                  {superAdminText(language, "users.col.lastSeen")}
+                </label>
                 <Input
+                  id="user-detail-last-seen"
                   value={
                     user.last_seen_at
                       ? formatSaDateTime(language, user.last_seen_at)
@@ -293,6 +298,57 @@ export default function ViewUserPage() {
                     })}
                   </Badge>
                 </div>
+              </div>
+            </div>
+          </section>
+
+          {/* Terms & Conditions */}
+          <section className="space-y-4">
+            <h2 className="text-sm font-semibold text-foreground border-b border-border pb-2">
+              {superAdminText(language, "users.detail.termsSection")}
+            </h2>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div className="space-y-1.5">
+                <label className={labelClass}>{superAdminText(language, "users.detail.termsStatus")}</label>
+                <div className="h-10 flex items-center">
+                  <Badge
+                    variant="outline"
+                    className={
+                      user.terms_accepted_at
+                        ? getSaBadgeClassName("sa:user_status", "active")
+                        : "border-border text-muted-foreground bg-muted/40"
+                    }
+                  >
+                    {superAdminText(
+                      language,
+                      user.terms_accepted_at ? "users.terms.accepted" : "users.terms.notRecorded"
+                    )}
+                  </Badge>
+                </div>
+              </div>
+              <div className="space-y-1.5">
+                <label className={labelClass}>{superAdminText(language, "users.detail.termsAcceptedAt")}</label>
+                <Input
+                  value={
+                    user.terms_accepted_at
+                      ? formatSaDateTime(language, user.terms_accepted_at)
+                      : superAdminText(language, "users.terms.notRecorded")
+                  }
+                  readOnly
+                  className={`${readOnlyClass} tabular-nums`}
+                  tabIndex={-1}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label className={labelClass}>{superAdminText(language, "users.detail.termsVersion")}</label>
+                <Input
+                  value={user.terms_version || "—"}
+                  readOnly
+                  dir="ltr"
+                  className={`${readOnlyClass} font-mono`}
+                  tabIndex={-1}
+                />
               </div>
             </div>
           </section>

@@ -1,4 +1,9 @@
-import { test, expect, type APIRequestContext, type Locator, type Page } from '@playwright/test'
+import { test, expect, type APIRequestContext, type Locator, type Page, type WebSocket } from '@playwright/test'
+import type { PlatformBillingSummaryDto } from './src/services/super-admin/billing'
+import type {
+  PlatformUsageSummaryDto as UsageSummaryData,
+  TenantUsageSnapshotDto as UsageTopTenantRecord,
+} from './src/services/super-admin/usage'
 import { createHmac, randomUUID } from 'node:crypto'
 
 const BASE_URL = (process.env.ROUTINE_E2E_BASE_URL || 'http://localhost:3100').replace(/\/$/, '')
@@ -128,6 +133,17 @@ interface GeneralSettingsRecord {
 // ---------------------------------------------------------------------------
 // TestServer Guard & Bootstrapping Helpers
 // ---------------------------------------------------------------------------
+
+/** Heading of the Super Admin guard's forbidden state (EN / AR), see `shell.guard.forbiddenTitle`. */
+const PLATFORM_ACCESS_REQUIRED = /^(?:Platform administrator access required|تتطلب هذه البوابة صلاحية مشرف منصة)$/
+
+// `next dev` compiles a route on its first request, and when that compile touches shared client
+// modules it full-reloads every open page ("[Fast Refresh] performing full reload"). A realtime
+// socket opened before that reload is torn down, so request the route before any page opens it.
+async function warmDevRoute(request: APIRequestContext, path: string): Promise<void> {
+  const res = await request.get(`${BASE_URL}${path}`, { timeout: 120_000 })
+  expect(res.status(), `warm-up GET ${path}`).toBe(200)
+}
 
 async function assertIsolatedTestServer(request: APIRequestContext): Promise<void> {
   const res = await request.get('/api/v1/test-server/identity')
@@ -259,7 +275,7 @@ async function loginAsSuperAdmin(page: Page, email: string, password: string): P
     (res) => res.url().includes('/api/v1/auth/me') && res.request().method() === 'GET'
   )
 
-  await page.getByRole('button', { name: /Sign in|تسجيل الدخول/i }).click()
+  await page.getByRole('button', { name: /^(?:Sign in|تسجيل الدخول)$/i }).click()
 
   const loginRes = await loginPromise
   expect(loginRes.status()).toBe(200)
@@ -283,7 +299,7 @@ async function loginCrmUser(page: Page, email: string, password: string): Promis
   const mePromise = page.waitForResponse(
     (res) => res.url().includes('/api/v1/auth/me') && res.request().method() === 'GET'
   )
-  await page.getByRole('button', { name: /Sign in|تسجيل الدخول/i }).click()
+  await page.getByRole('button', { name: /^(?:Sign in|تسجيل الدخول)$/i }).click()
   expect((await loginPromise).status()).toBe(200)
   expect((await mePromise).status()).toBe(200)
   await page.waitForFunction(() => Boolean(localStorage.getItem('active_workspace_id')), { timeout: 30000 })
@@ -323,6 +339,7 @@ async function registerAndLoginCrmOwner(
       first_name: 'Owner',
       last_name: label,
       workspace_name: workspaceName,
+      accepted_terms: true,
     }
   )
   expect(regStatus).toBe(201)
@@ -606,55 +623,39 @@ async function getSecuritySettings(page: Page, auth: BrowserAuth): Promise<ApiCa
 }
 
 async function getGeneralSettings(page: Page, auth: BrowserAuth): Promise<ApiCallResult<Envelope<GeneralSettingsRecord>>> {
-  return await adminApi<Envelope<GeneralSettingsRecord>>(page, 'GET', '/settings', auth)
+  // GET /admin/settings returns the settings overview; its ETag is the general settings version.
+  const res = await adminApi<Envelope<{ general: GeneralSettingsRecord }>>(page, 'GET', '/settings', auth)
+  return { ...res, body: { ...res.body, data: res.body.data?.general } }
 }
 
-interface UsageTopTenantRecord {
-  workspace_id?: string
-  id?: string
-  company_name?: string
-  name?: string
-  record_count?: number
-  total_records?: number
-  records_count?: number
-  storage_bytes?: number
-  documents_bytes?: number
-  size_bytes?: number
-}
-
-interface UsageSummaryData {
-  total_tenants: number
-  total_active_users: number
-  churn_rate?: number
-  api_calls?: { status?: string; reason?: string }
-  messages_sent?: { status?: string; reason?: string }
-  top_tenants?: UsageTopTenantRecord[]
-  feature_adoption?: unknown[]
-  quarterly_growth?: unknown[]
-}
-
+/** GET /admin/health/summary (mirrors src/services/super-admin/health.ts). */
 interface HealthSummaryData {
   database?: {
-    connected?: boolean
+    status?: string
     latency_ms?: number
-    size_bytes?: number
-    size_mb?: number
+    database_size_bytes?: number
     active_connections?: number
   }
-  storage?: { ready?: boolean; status?: string }
-  process?: { uptime_seconds?: number; working_set_mb?: number }
-  queues?: Array<{ name?: string; pending?: number; failed?: number }> | Record<string, unknown>
+  storage?: { status?: string; provider?: string; max_upload_bytes?: number }
+  process?: { uptime_seconds?: number; working_set_bytes?: number; gc_memory_bytes?: number }
+  queues?: Array<{ name?: string; status?: string; pending_count?: number; retrying_count?: number }>
   uptime_30d?: { status?: string; reason?: string }
   response_time_24h?: { status?: string; reason?: string }
   error_logs?: { status?: string; reason?: string }
 }
 
+/** POST /admin/settings/api-keys: the stored key plus its one-time plaintext secret. */
+interface CreatedApiKeyRecord {
+  key: { id: string; name: string; key_prefix: string; status: string }
+  full_key: string
+}
+
+/** GET /admin/security/sessions item (mirrors src/services/super-admin/security.ts). */
 interface AdminSessionRecord {
   id: string
   user_id?: string
-  email?: string
-  is_current?: boolean
-  current?: boolean
+  user_email?: string
+  is_current_session: boolean
 }
 
 interface AuditLogRecord {
@@ -670,25 +671,15 @@ function extractListItems<T>(data: { items?: T[] } | T[]): T[] {
   return Array.isArray(data) ? data : data.items ?? []
 }
 
-function findUsageTenant(
-  usage: UsageSummaryData,
-  workspaceId: string,
-  workspaceName: string
-): UsageTopTenantRecord | undefined {
-  return (usage.top_tenants ?? []).find(
-    (t) =>
-      t.workspace_id === workspaceId ||
-      t.id === workspaceId ||
-      t.company_name === workspaceName ||
-      t.name === workspaceName
-  )
+function findUsageTenant(usage: UsageSummaryData, workspaceId: string): UsageTopTenantRecord | undefined {
+  return usage.top_tenants.find((tenant) => tenant.tenant_id === workspaceId)
 }
 
 function getUsageTenantMetrics(entry?: UsageTopTenantRecord): { records: number; storageBytes: number } {
   if (!entry) return { records: 0, storageBytes: 0 }
   return {
-    records: Number(entry.record_count ?? entry.total_records ?? entry.records_count ?? 0),
-    storageBytes: Number(entry.storage_bytes ?? entry.documents_bytes ?? entry.size_bytes ?? 0),
+    records: entry.record_count,
+    storageBytes: entry.storage_bytes,
   }
 }
 
@@ -853,7 +844,8 @@ test.describe('Tier 1: Feature Coverage (F1–F5)', () => {
       expect(writeRes.body.code).toBe('forbidden')
 
       await page.goto('/super-admin/tenants', { waitUntil: 'domcontentloaded' })
-      await expect(page.getByText(/403|forbidden|access denied|غير مصرح|مرفوض/i).first()).toBeVisible({
+      // The portal guard renders its localized "platform administrator access required" state.
+      await expect(page.getByRole('heading', { name: PLATFORM_ACCESS_REQUIRED })).toBeVisible({
         timeout: 30000,
       })
       await expectNoLegacyMockLeak(page)
@@ -899,13 +891,15 @@ test.describe('Tier 1: Feature Coverage (F1–F5)', () => {
     browser,
     request,
   }) => {
+    const ownerCtx = await browser.newContext({ baseURL: BASE_URL })
     const ctx = await browser.newContext({ baseURL: BASE_URL })
     const page = await ctx.newPage()
     try {
-      const owner = await registerAndLoginCrmOwner(page, 't1-f1-4')
+      const owner = await registerAndLoginCrmOwner(await ownerCtx.newPage(), 't1-f1-4')
       const promoted = await bootstrapSuperAdmin(request, 't1-f1-4', { email: owner.email })
       expect(promoted.workspaceCount).toBeGreaterThanOrEqual(1)
 
+      // /login sends an already signed-in browser straight on, so the promoted owner signs in from a fresh one.
       await loginAsSuperAdmin(page, owner.email, owner.password)
       const auth = await getBrowserAuth(page)
 
@@ -918,6 +912,7 @@ test.describe('Tier 1: Feature Coverage (F1–F5)', () => {
       })
     } finally {
       await ctx.close()
+      await ownerCtx.close()
     }
   })
 
@@ -974,15 +969,18 @@ test.describe('Tier 1: Feature Coverage (F1–F5)', () => {
       await ctx1.close()
     }
 
+    const ownerCtx = await browser.newContext({ baseURL: BASE_URL })
     const ctx2 = await browser.newContext({ baseURL: BASE_URL })
     const page2 = await ctx2.newPage()
     try {
-      const owner = await registerAndLoginCrmOwner(page2, 't1-f2-1-ws')
+      const owner = await registerAndLoginCrmOwner(await ownerCtx.newPage(), 't1-f2-1-ws')
       await bootstrapSuperAdmin(request, 't1-f2-1-ws', { email: owner.email })
+      // /login sends an already signed-in browser straight on, so the promoted owner signs in from a fresh one.
       await loginAsSuperAdmin(page2, owner.email, owner.password)
       await expect(page2.getByRole('link', { name: /CRM/i }).first()).toBeVisible({ timeout: 20000 })
     } finally {
       await ctx2.close()
+      await ownerCtx.close()
     }
   })
 
@@ -1078,7 +1076,8 @@ test.describe('Tier 1: Feature Coverage (F1–F5)', () => {
       await page.goto('/super-admin/tenants/new', { waitUntil: 'domcontentloaded' })
       await expectShellDirection(page, 'ar', 'rtl')
       const tenantsNewMain = mainContent(page)
-      const statusTrigger = tenantsNewMain.getByRole('combobox').nth(1)
+      // Status is the select currently showing "Active" (plan and currency selects come first).
+      const statusTrigger = tenantsNewMain.getByRole('combobox').filter({ hasText: /^(?:نشط|Active)$/ })
       await statusTrigger.click()
       await expectPortalDirection(page.getByRole('listbox'), 'rtl')
       await page.getByRole('option', { name: /تجريبي|Trial/i }).click()
@@ -1233,12 +1232,12 @@ test.describe('Tier 1: Feature Coverage (F1–F5)', () => {
       await page.getByRole('option', { name: /^All|الكل/i }).first().click()
 
       // 3. Server sort control
-      const sortBtn = main
-        .locator('th button, thead button, [role="columnheader"] button')
-        .or(main.locator('th, [role="columnheader"]').filter({ hasText: /Company|Tenant|الشركة|العميل|Created|الإنشاء/i }))
-        .first()
+      const sortBtn = main.getByRole('button', { name: /^(?:Company|الشركة)$/i })
       const sortPromise = page.waitForResponse(
-        (res) => res.url().includes('/api/v1/admin/tenants') && res.url().includes('sort')
+        (res) =>
+          res.url().includes('/api/v1/admin/tenants') &&
+          res.request().method() === 'GET' &&
+          new URL(res.url()).searchParams.get('sort') === 'company_name'
       )
       await sortBtn.click()
       expect((await sortPromise).status()).toBe(200)
@@ -1299,7 +1298,7 @@ test.describe('Tier 1: Feature Coverage (F1–F5)', () => {
       const postPromise = page.waitForResponse(
         (res) => res.url().includes('/api/v1/admin/tenants') && res.request().method() === 'POST'
       )
-      await main.getByRole('button', { name: /Create Client Account|إنشاء حساب عميل/i }).click()
+      await main.getByRole('button', { name: /^(?:Create tenant|إنشاء العميل)$/i }).click()
       const postRes = await postPromise
       expect(postRes.status()).toBe(201)
       const createdJson = (await postRes.json()) as Envelope<TenantRecord>
@@ -1371,7 +1370,7 @@ test.describe('Tier 1: Feature Coverage (F1–F5)', () => {
       const postPromise = saPage.waitForResponse(
         (res) => res.url().includes('/api/v1/admin/tenants') && res.request().method() === 'POST'
       )
-      await saMain.getByRole('button', { name: /Create Client Account|إنشاء حساب عميل/i }).click()
+      await saMain.getByRole('button', { name: /^(?:Create tenant|إنشاء العميل)$/i }).click()
       const postRes = await postPromise
       expect(postRes.status()).toBe(201)
       await saPage.waitForURL(/\/super-admin\/tenants$/, { timeout: 30000 })
@@ -1447,6 +1446,7 @@ test.describe('Tier 1: Feature Coverage (F1–F5)', () => {
     request,
   }) => {
     const sa = await bootstrapSuperAdmin(request, 't1-f3-5')
+    await warmDevRoute(request, '/deals')
     const crmCtx = await browser.newContext({ baseURL: BASE_URL })
     const crmPage = await crmCtx.newPage()
     const saCtx = await browser.newContext({ baseURL: BASE_URL })
@@ -1462,10 +1462,17 @@ test.describe('Tier 1: Feature Coverage (F1–F5)', () => {
       let wsFrameCount = 0
       let revokedFrameReceived = false
       let wsClosed = false
+      // Track only the newest hub socket: the post-login landing page may already have opened one,
+      // and navigating below closes it. That close says nothing about revocation.
+      let activeHubSocket: WebSocket | null = null
       crmPage.on('websocket', (ws) => {
         if (!ws.url().includes('/hubs/realtime')) return
+        activeHubSocket = ws
         wsConnected = true
+        wsFrameCount = 0
+        wsClosed = false
         ws.on('framereceived', ({ payload }) => {
+          if (ws !== activeHubSocket) return
           wsFrameCount++
           const text = typeof payload === 'string' ? payload : payload.toString('utf-8')
           if (text.includes('subscription-revoked') || text.includes('subscription_forbidden')) {
@@ -1473,7 +1480,7 @@ test.describe('Tier 1: Feature Coverage (F1–F5)', () => {
           }
         })
         ws.on('close', () => {
-          wsClosed = true
+          if (ws === activeHubSocket) wsClosed = true
         })
       })
 
@@ -1696,17 +1703,17 @@ test.describe('Tier 1: Feature Coverage (F1–F5)', () => {
 
       await page.goto(`/super-admin/users/${target!.id}`, { waitUntil: 'domcontentloaded' })
       const main = mainContent(page)
-      await expect(main.getByText(targetEmail)).toBeVisible({ timeout: 20000 })
+      await expect(main.getByRole('textbox', { name: /^(?:Email|البريد الإلكتروني)$/i })).toHaveValue(targetEmail, {
+        timeout: 20000,
+      })
       await expect(main.locator(`a[href="/super-admin/tenants/${t1.id}"]`)).toBeVisible()
       await expect(main.locator(`a[href="/super-admin/tenants/${t2.id}"]`)).toBeVisible()
       await expect(
-        page.getByText(/2FA|Two-Factor|Disabled|Enabled|المصادقة الثنائية|غير مفعّل|مفعّل/i).first()
+        main.getByText(/^2FA:\s*(?:Disabled|غير مفعّل)$/i)
       ).toBeVisible({ timeout: 15000 })
       await expect(
-        page
-          .getByText(/Last session|Session|No active session|No sessions|Never|آخر جلسة|لا توجد جلسة|لم يسجل/i)
-          .first()
-      ).toBeVisible({ timeout: 15000 })
+        main.getByRole('textbox', { name: /^(?:Last Seen|آخر ظهور)$/i })
+      ).toHaveValue(/^(?:Never|أبدًا)$/i, { timeout: 15000 })
     } finally {
       await ctx.close()
     }
@@ -1761,6 +1768,7 @@ test.describe('Tier 1: Feature Coverage (F1–F5)', () => {
 
   test('T1-F4-5: Reactivating deactivated user via AlertDialog restores CRM login', async ({
     browser,
+    page: reloginPage,
     request,
   }) => {
     const sa = await bootstrapSuperAdmin(request, 't1-f4-5')
@@ -1790,7 +1798,7 @@ test.describe('Tier 1: Feature Coverage (F1–F5)', () => {
       expect((await patchPromise).status()).toBe(200)
 
       await saPage.reload({ waitUntil: 'domcontentloaded' })
-      await loginCrmUser(targetPage, targetOwner.email, targetOwner.password)
+      await loginCrmUser(reloginPage, targetOwner.email, targetOwner.password)
     } finally {
       await targetCtx.close()
       await saCtx.close()
@@ -1864,14 +1872,12 @@ test.describe('Tier 1: Feature Coverage (F1–F5)', () => {
       await page.goto('/super-admin/billing', { waitUntil: 'domcontentloaded' })
       const sumRes = await sumPromise
       expect(sumRes.status()).toBe(200)
-      const sumJson = (await sumRes.json()) as Envelope<{
-        plan_distribution?: unknown[]
-        revenue_trend?: unknown[]
-      }>
+      const sumJson = (await sumRes.json()) as Envelope<PlatformBillingSummaryDto>
       expect(Array.isArray(sumJson.data.plan_distribution)).toBe(true)
-      expect((sumJson.data.plan_distribution ?? []).length).toBeGreaterThan(0)
-      expect(Array.isArray(sumJson.data.revenue_trend)).toBe(true)
-      expect((sumJson.data.revenue_trend ?? []).length).toBeGreaterThan(0)
+      expect(sumJson.data.plan_distribution.length).toBeGreaterThan(0)
+      expect(Array.isArray(sumJson.data.revenue_trend_by_currency)).toBe(true)
+      const usdTrend = sumJson.data.revenue_trend_by_currency.find(({ currency }) => currency === 'USD')
+      expect(usdTrend?.points.length ?? 0).toBeGreaterThan(0)
 
       await expect(page.locator('.recharts-wrapper').first()).toBeVisible({ timeout: 30000 })
       const chartCount = await page.locator('.recharts-wrapper').count()
@@ -1993,7 +1999,7 @@ test.describe('Tier 1: Feature Coverage (F1–F5)', () => {
       const main = mainContent(page)
 
       // 1. Overdue filter
-      const statusCombo = main.locator('table').getByRole('combobox').first()
+      const statusCombo = main.getByRole('combobox', { name: /^(?:Status|الحالة)$/i })
       const overdueReq = page.waitForResponse(
         (res) => res.url().includes('/api/v1/admin/billing/invoices') && res.url().includes('overdue')
       )
@@ -2074,15 +2080,15 @@ test.describe('Tier 1: Feature Coverage (F1–F5)', () => {
       const markPromise = page.waitForResponse(
         (res) => res.url().includes(`/api/v1/admin/billing/invoices/${inv.id}/mark-paid`) && res.request().method() === 'POST'
       )
-      await row.getByRole('button', { name: /Mark as Paid|تحديد كمدفوعة/i }).click()
+      await row.getByRole('button', { name: /^(?:Mark as paid|وسم كمدفوعة)$/i }).click()
       const markRes = await markPromise
       expect(markRes.status()).toBe(200)
       expect(markRes.request().headers()['if-match']).toBeTruthy()
 
       await page.reload({ waitUntil: 'domcontentloaded' })
       const reloadedRow = page.getByRole('row').filter({ hasText: inv.invoice_number })
-      await expect(reloadedRow.getByText(/Paid|مدفوعة/i)).toBeVisible({ timeout: 20000 })
-      await expect(reloadedRow.getByRole('button', { name: /Mark as Paid|تحديد كمدفوعة/i })).toHaveCount(0)
+      await expect(reloadedRow.getByText(/^(?:Paid|مدفوعة)$/i)).toBeVisible({ timeout: 20000 })
+      await expect(reloadedRow.getByRole('button', { name: /^(?:Mark as paid|وسم كمدفوعة)$/i })).toHaveCount(0)
     } finally {
       await ctx.close()
     }
@@ -2211,48 +2217,9 @@ test.describe('Tier 1: Feature Coverage (F6–F10)', () => {
       const usageRes = await adminApi<Envelope<UsageSummaryData>>(saPage, 'GET', '/usage/summary', saAuth)
       expect(usageRes.status).toBe(200)
 
-      const adoptionRaw = usageRes.body.data.feature_adoption as unknown
-      const getModuleAdoptionCount = (mod: string): number => {
-        if (Array.isArray(adoptionRaw)) {
-          const item = adoptionRaw.find(
-            (entry): entry is Record<string, unknown> =>
-              typeof entry === 'object' &&
-              entry !== null &&
-              String(
-                (entry as Record<string, unknown>).module ??
-                  (entry as Record<string, unknown>).feature ??
-                  (entry as Record<string, unknown>).name ??
-                  (entry as Record<string, unknown>).key ??
-                  ''
-              ).toLowerCase() === mod
-          )
-          if (!item) return 0
-          return Number(
-            item.count ??
-              item.record_count ??
-              item.records ??
-              item.adopted_tenants ??
-              item.active_tenants ??
-              item.tenants ??
-              item.percentage ??
-              0
-          )
-        }
-        if (adoptionRaw && typeof adoptionRaw === 'object') {
-          const val = (adoptionRaw as Record<string, unknown>)[mod]
-          if (typeof val === 'number') return val
-          if (val && typeof val === 'object') {
-            const obj = val as Record<string, unknown>
-            return Number(
-              obj.count ?? obj.record_count ?? obj.adopted_tenants ?? obj.tenants ?? obj.percentage ?? 0
-            )
-          }
-        }
-        return 0
-      }
-
       for (const mod of ['contacts', 'deals', 'orders']) {
-        expect(getModuleAdoptionCount(mod), `Expected non-zero adoption for ${mod}`).toBeGreaterThan(0)
+        const adoption = usageRes.body.data.module_adoption.find((entry) => entry.module === mod)
+        expect(adoption?.adopted_tenants, `Expected non-zero adoption for ${mod}`).toBeGreaterThan(0)
       }
     } finally {
       await crmCtx.close()
@@ -2276,7 +2243,7 @@ test.describe('Tier 1: Feature Coverage (F6–F10)', () => {
       const usageRes = await usagePromise
       expect(usageRes.status()).toBe(200)
       const usageJson = (await usageRes.json()) as Envelope<
-        UsageSummaryData & { growth?: unknown[] }
+        UsageSummaryData & { quarterly_growth?: unknown[] }
       >
       const growthSeries = (usageJson.data.quarterly_growth ?? usageJson.data.growth ?? []) as Array<
         Record<string, unknown>
@@ -2347,10 +2314,11 @@ test.describe('Tier 1: Feature Coverage (F6–F10)', () => {
       const healthRes = await healthPromise
       expect(healthRes.status()).toBe(200)
       const body = (await healthRes.json()) as Envelope<HealthSummaryData>
-      expect(body.data.database?.connected).toBe(true)
+      // A reachable database reports healthy, or degraded when the probe is slow; unreachable is "unhealthy".
+      expect(['healthy', 'degraded']).toContain(body.data.database?.status)
       expect(typeof body.data.database?.latency_ms).toBe('number')
-      expect(typeof (body.data.database?.size_bytes ?? body.data.database?.size_mb)).toBe('number')
-      expect(typeof body.data.database?.active_connections).toBe('number')
+      expect(body.data.database?.database_size_bytes).toBeGreaterThan(0)
+      expect(body.data.database?.active_connections).toBeGreaterThanOrEqual(1)
       await expect(page.getByText(/ms|مللي ثانية/i).first()).toBeVisible({ timeout: 20000 })
     } finally {
       await ctx.close()
@@ -2367,14 +2335,11 @@ test.describe('Tier 1: Feature Coverage (F6–F10)', () => {
     try {
       await loginAsSuperAdmin(page, sa.email, sa.password)
       const auth = await getBrowserAuth(page)
-      const healthRes = await adminApi<
-        Envelope<{
-          storage?: { ready?: boolean; status?: string }
-          process?: { uptime_seconds?: number; working_set_mb?: number }
-        }>
-      >(page, 'GET', '/health/summary', auth)
+      const healthRes = await adminApi<Envelope<HealthSummaryData>>(page, 'GET', '/health/summary', auth)
       expect(healthRes.status).toBe(200)
-      expect(healthRes.body.data.storage?.ready ?? healthRes.body.data.storage?.status).toBeTruthy()
+      expect(healthRes.body.data.storage?.status).toBe('healthy')
+      expect(healthRes.body.data.process?.uptime_seconds).toBeGreaterThan(0)
+      expect(healthRes.body.data.process?.working_set_bytes).toBeGreaterThan(0)
       await page.goto('/super-admin/health', { waitUntil: 'domcontentloaded' })
       await expect(page.getByText(/MB|ميجابايت/i).first()).toBeVisible({ timeout: 20000 })
     } finally {
@@ -2392,8 +2357,9 @@ test.describe('Tier 1: Feature Coverage (F6–F10)', () => {
     try {
       await loginAsSuperAdmin(page, sa.email, sa.password)
       await page.goto('/super-admin/health', { waitUntil: 'domcontentloaded' })
-      await expect(page.getByText('ChangeNotifications')).toBeVisible({ timeout: 20000 })
-      await expect(page.getByText('DocumentStorageCleanups')).toBeVisible({ timeout: 20000 })
+      // The page shows the localized queue names (health.queueNames.*) for change_notifications / document_storage_cleanups.
+      await expect(page.getByText('Realtime Change Notifications', { exact: true })).toBeVisible({ timeout: 20000 })
+      await expect(page.getByText('Document Storage Cleanups', { exact: true })).toBeVisible({ timeout: 20000 })
       const bodyText = await page.locator('body').innerText()
       expect(bodyText).not.toContain('Email Notifications')
       expect(bodyText).not.toContain('Webhook Delivery')
@@ -2566,7 +2532,7 @@ test.describe('Tier 1: Feature Coverage (F6–F10)', () => {
       const currentRow = main
         .locator('tr, div')
         .filter({ hasText: /Current|الحالية/i })
-        .filter({ has: main.getByRole('button', { name: /Revoke|إبطال/i }) })
+        .filter({ has: page1.getByRole('button', { name: /Revoke|إبطال/i }) })
         .last()
       await expect(currentRow).toBeVisible({ timeout: 20000 })
       await expect(currentRow.getByRole('button', { name: /Revoke|إبطال/i })).toBeDisabled()
@@ -2599,7 +2565,7 @@ test.describe('Tier 1: Feature Coverage (F6–F10)', () => {
       const targetRow = main
         .locator('tr, div')
         .filter({ hasText: sa2.email })
-        .filter({ has: main.locator('button:not([disabled])').filter({ hasText: /Revoke|إبطال/i }) })
+        .filter({ has: page1.locator('button:not([disabled])').filter({ hasText: /Revoke|إبطال/i }) })
         .last()
       await expect(targetRow).toBeVisible({ timeout: 20000 })
       const enabledRevoke = targetRow.locator('button:not([disabled])').filter({ hasText: /Revoke|إبطال/i }).first()
@@ -2642,11 +2608,11 @@ test.describe('Tier 1: Feature Coverage (F6–F10)', () => {
 
       // Exercise action filter on PlatformAuditLogs
       const main = mainContent(page)
+      // The trigger shows the selected value, so match both "All actions" and a selected action code.
       const actionCombo = main
         .getByRole('combobox')
-        .filter({ hasText: /Action|All|الإجراء|الكل/i })
-        .first()
-      await expect(actionCombo).toBeVisible({ timeout: 15000 })
+        .filter({ hasText: /^(?:All actions|كل الإجراءات|[a-z_]+\.[a-z_]+)$/ })
+      await expect(actionCombo).toHaveText(/^(?:All actions|كل الإجراءات)$/, { timeout: 15000 })
       const actionFilterPromise = page.waitForResponse(
         (res) =>
           res.url().includes('/api/v1/admin/security/audit-logs') &&
@@ -2664,9 +2630,11 @@ test.describe('Tier 1: Feature Coverage (F6–F10)', () => {
       const resetPromise = page.waitForResponse(
         (res) => res.url().includes('/api/v1/admin/security/audit-logs') && res.request().method() === 'GET'
       )
+      await expect(actionCombo).toHaveText('tenant.created')
       await actionCombo.click()
       await page.getByRole('option', { name: /^All|الكل/i }).first().click()
       expect((await resetPromise).status()).toBe(200)
+      await expect(actionCombo).toHaveText(/^(?:All actions|كل الإجراءات)$/)
 
       const pageSize = Number(auditJson.meta?.limit ?? auditJson.meta?.page_size ?? 20)
       const total = Number(auditJson.meta?.total ?? 1)
@@ -2812,11 +2780,7 @@ test.describe('Tier 1: Feature Coverage (F6–F10)', () => {
 
       // 1. Priority <Select> filter
       const main = mainContent(page)
-      const priorityCombo = main
-        .locator('th, [role="columnheader"]')
-        .filter({ hasText: /Priority|الأولوية/i })
-        .getByRole('combobox')
-        .first()
+      const priorityCombo = main.getByRole('combobox', { name: /^(?:Priority|الأولوية)$/i })
       await expect(priorityCombo).toBeVisible({ timeout: 15000 })
       const prioReq = page.waitForResponse(
         (res) =>
@@ -2838,11 +2802,7 @@ test.describe('Tier 1: Feature Coverage (F6–F10)', () => {
       expect((await resetPrioReq).status()).toBe(200)
 
       // 2. Status <Select> filter
-      const statusCombo = main
-        .locator('th, [role="columnheader"]')
-        .filter({ hasText: /Status|الحالة/i })
-        .getByRole('combobox')
-        .first()
+      const statusCombo = main.getByRole('combobox', { name: /^(?:Status|الحالة)$/i })
       await expect(statusCombo).toBeVisible({ timeout: 15000 })
       const statusReq = page.waitForResponse(
         (res) =>
@@ -2908,7 +2868,7 @@ test.describe('Tier 1: Feature Coverage (F6–F10)', () => {
       await dialog.getByLabel(/Title|العنوان/i).or(dialog.locator('input')).first().fill(bcTitle)
       await dialog.getByLabel(/Message|الرسالة/i).or(dialog.locator('textarea')).first().fill('Scheduled maintenance notice')
       await dialog.getByRole('combobox').first().click()
-      await page.getByRole('option', { name: /Trial Only|التجريبيون فقط/i }).click()
+      await page.getByRole('option', { name: /^(?:Trial Tenants Only|العملاء التجريبيون فقط)$/i }).click()
 
       const bcPromise = page.waitForResponse(
         (res) => res.url().includes('/api/v1/admin/support/broadcasts') && res.request().method() === 'POST'
@@ -3126,8 +3086,12 @@ test.describe('Tier 1: Feature Coverage (F6–F10)', () => {
       await dialog.getByRole('button', { name: /Generate|إنشاء/i }).last().click()
       const keyRes = await keyPromise
       expect([200, 201]).toContain(keyRes.status())
-      const keyData = ((await keyRes.json()) as Envelope<{ key?: string; plain_text_key?: string; key_prefix: string }>).data
-      const fullSecret = keyData.key ?? keyData.plain_text_key ?? ''
+      const keyData = ((await keyRes.json()) as Envelope<CreatedApiKeyRecord>).data
+      const fullSecret = keyData.full_key
+      expect(keyData.key.name).toBe(keyName)
+      // key_prefix is the masked form shown later, e.g. "rk_live_c991...c6cf".
+      const [maskHead, maskTail] = keyData.key.key_prefix.split('...')
+      expect(fullSecret.startsWith(maskHead) && fullSecret.endsWith(maskTail)).toBe(true)
       expect(fullSecret).toMatch(/^rk_live_/)
       await expect(dialog.getByText(fullSecret)).toBeVisible({ timeout: 15000 })
 
@@ -3157,7 +3121,7 @@ test.describe('Tier 1: Feature Coverage (F6–F10)', () => {
       await page.goto('/super-admin/settings', { waitUntil: 'domcontentloaded' })
       const main = mainContent(page)
       const keyRow = main.locator('div, tr').filter({ hasText: keyName }).filter({
-        has: main.getByRole('button', { name: /Revoke|إبطال/i }),
+        has: page.getByRole('button', { name: /Revoke|إبطال/i }),
       }).last()
       await expect(keyRow).toBeVisible({ timeout: 20000 })
       await keyRow.getByRole('button', { name: /Revoke|إبطال/i }).click()
@@ -3202,7 +3166,7 @@ test.describe('Tier 1: Feature Coverage (F6–F10)', () => {
       await page.reload({ waitUntil: 'domcontentloaded' })
       const reloadedMain = mainContent(page)
       const hookRow = reloadedMain.locator('div, tr').filter({ hasText: hookUrl }).filter({
-        has: reloadedMain.getByRole('switch'),
+        has: page.getByRole('switch'),
       }).last()
       await expect(hookRow).toBeVisible({ timeout: 20000 })
 
@@ -3286,7 +3250,7 @@ test.describe('Tier 2: Boundary & Corner Cases (F1–F5)', () => {
       expect(forbiddenRes.body.code).toBe('forbidden')
 
       await memberPage.goto('/super-admin/settings', { waitUntil: 'domcontentloaded' })
-      await expect(memberPage.getByText(/403|forbidden|access denied|غير مصرح|مرفوض/i).first()).toBeVisible({
+      await expect(memberPage.getByRole('heading', { name: PLATFORM_ACCESS_REQUIRED })).toBeVisible({
         timeout: 30000,
       })
     } finally {
@@ -3326,6 +3290,7 @@ test.describe('Tier 2: Boundary & Corner Cases (F1–F5)', () => {
           first_name: 'Try',
           last_name: 'Escalate',
           workspace_name: `EscWs-${uid}`,
+          accepted_terms: true,
           is_platform_admin: true,
           role: 'SuperAdmin',
           roles: ['SuperAdmin'],
@@ -3370,7 +3335,7 @@ test.describe('Tier 2: Boundary & Corner Cases (F1–F5)', () => {
 
       await pageA.locator('input[type="email"]').fill(saWithTotp.email)
       await pageA.locator('input[type="password"]').fill(saWithTotp.password)
-      await pageA.getByRole('button', { name: /Sign in|تسجيل الدخول/i }).click()
+      await pageA.getByRole('button', { name: /^(?:Sign in|تسجيل الدخول)$/i }).click()
       await pageA.getByLabel(/Authenticator code|رمز المصادقة/i).fill(generateTotp(totpKey))
       await pageA.getByRole('button', { name: /Verify code|تحقق/i }).click()
       await pageA.waitForURL(/\/super-admin\/tenants/, { timeout: 60000 })
@@ -3516,11 +3481,9 @@ test.describe('Tier 2: Boundary & Corner Cases (F1–F5)', () => {
       expect(putRes.status()).toBe(500)
       expect(putIntercepted).toBe(true)
 
+      // The masthead reports the failure inline (shell.masthead.languageError) and keeps English.
       await expect(
-        page
-          .locator('[role="alert"], [data-sonner-toast], [role="status"]')
-          .filter({ hasText: /error|failed|unable|simulated|خطأ|تعذر|فشل/i })
-          .first()
+        page.getByRole('alert').filter({ hasText: 'Could not update language preference.' })
       ).toBeVisible({ timeout: 15000 })
       await expectShellDirection(page, 'en', 'ltr')
     } finally {
@@ -4001,7 +3964,7 @@ test.describe('Tier 2: Boundary & Corner Cases (F1–F5)', () => {
       const searchBox = page.locator('#main-content input, main input').first()
       await searchBox.fill("%_'--nevermatch")
       await searchBox.press('Enter')
-      await expect(page.getByText(/No users|لا يوجد مستخدمون/i).first()).toBeVisible({ timeout: 20000 })
+      await expect(page.getByText(/^(?:No matching users|لا يوجد مستخدمون مطابقون)$/i)).toBeVisible({ timeout: 20000 })
     } finally {
       await ctx.close()
     }
@@ -4123,17 +4086,17 @@ test.describe('Tier 2: Boundary & Corner Cases (F1–F5)', () => {
       })
       const etag = inv.version !== undefined ? `"${String(inv.version)}"` : '"1"'
 
-      const staleAttempt = await adminApi(page, 'POST', `/billing/invoices/${inv.id}/mark-paid`, auth, {
-        ifMatch: '"stale-version-999"',
-        body: { paid_date: new Date().toISOString().slice(0, 10) },
-      })
-      expect(staleAttempt.status).toBe(412)
-
       const firstPay = await adminApi(page, 'POST', `/billing/invoices/${inv.id}/mark-paid`, auth, {
         ifMatch: etag,
         body: { paid_date: new Date().toISOString().slice(0, 10) },
       })
       expect(firstPay.status).toBe(200)
+
+      const staleAttempt = await adminApi(page, 'POST', `/billing/invoices/${inv.id}/mark-paid`, auth, {
+        ifMatch: etag,
+        body: { paid_date: new Date().toISOString().slice(0, 10) },
+      })
+      expect(staleAttempt.status).toBe(412)
 
       const secondPay = await adminApi(page, 'POST', `/billing/invoices/${inv.id}/mark-paid`, auth, {
         ifMatch: firstPay.etag || etag,
@@ -4250,7 +4213,7 @@ test.describe('Tier 2: Boundary & Corner Cases (F6–F10)', () => {
       const beforeRes = await adminApi<Envelope<UsageSummaryData>>(saPage, 'GET', '/usage/summary', saAuth)
       expect(beforeRes.status).toBe(200)
       const beforeMetrics = getUsageTenantMetrics(
-        findUsageTenant(beforeRes.body.data, owner.workspaceId, owner.workspaceName)
+        findUsageTenant(beforeRes.body.data, owner.workspaceId)
       )
       expect(beforeMetrics.records).toBeGreaterThanOrEqual(3)
       expect(beforeMetrics.storageBytes).toBeGreaterThanOrEqual(payloadBytes)
@@ -4265,7 +4228,7 @@ test.describe('Tier 2: Boundary & Corner Cases (F6–F10)', () => {
       const afterRes = await adminApi<Envelope<UsageSummaryData>>(saPage, 'GET', '/usage/summary', saAuth)
       expect(afterRes.status).toBe(200)
       const afterMetrics = getUsageTenantMetrics(
-        findUsageTenant(afterRes.body.data, owner.workspaceId, owner.workspaceName)
+        findUsageTenant(afterRes.body.data, owner.workspaceId)
       )
       expect(afterMetrics.records).toBeLessThan(beforeMetrics.records)
       expect(afterMetrics.storageBytes).toBeLessThanOrEqual(beforeMetrics.storageBytes - payloadBytes)
@@ -4322,7 +4285,7 @@ test.describe('Tier 2: Boundary & Corner Cases (F6–F10)', () => {
       const before = await adminApi<Envelope<UsageSummaryData>>(saPage, 'GET', '/usage/summary', saAuth)
       expect(before.status).toBe(200)
       const beforeBytes = getUsageTenantMetrics(
-        findUsageTenant(before.body.data, owner.workspaceId, owner.workspaceName)
+        findUsageTenant(before.body.data, owner.workspaceId)
       ).storageBytes
 
       const exactBytes = 4096
@@ -4331,7 +4294,7 @@ test.describe('Tier 2: Boundary & Corner Cases (F6–F10)', () => {
       const after = await adminApi<Envelope<UsageSummaryData>>(saPage, 'GET', '/usage/summary', saAuth)
       expect(after.status).toBe(200)
       const afterBytes = getUsageTenantMetrics(
-        findUsageTenant(after.body.data, owner.workspaceId, owner.workspaceName)
+        findUsageTenant(after.body.data, owner.workspaceId)
       ).storageBytes
       expect(afterBytes - beforeBytes).toBe(exactBytes)
     } finally {
@@ -4364,10 +4327,11 @@ test.describe('Tier 2: Boundary & Corner Cases (F6–F10)', () => {
       const usageRes = await adminApi<Envelope<UsageSummaryData>>(page, 'GET', '/usage/summary', auth)
       expect(usageRes.status).toBe(200)
       expect(usageRes.body.data.total_tenants).toBeGreaterThanOrEqual(2)
-      expect(typeof usageRes.body.data.churn_rate).toBe('number')
-      expect(Number.isFinite(usageRes.body.data.churn_rate)).toBe(true)
-      expect(usageRes.body.data.churn_rate!).toBeGreaterThan(0)
-      expect(usageRes.body.data.churn_rate!).toBeLessThanOrEqual(100)
+      const churnRate = usageRes.body.data.churn_rate_percent
+      expect(typeof churnRate).toBe('number')
+      expect(Number.isFinite(churnRate)).toBe(true)
+      expect(churnRate).toBeGreaterThan(0)
+      expect(churnRate).toBeLessThanOrEqual(100)
       expect(activeT.id).toBeTruthy()
     } finally {
       await ctx.close()
@@ -4451,8 +4415,12 @@ test.describe('Tier 2: Boundary & Corner Cases (F6–F10)', () => {
       const healthRes = await adminApi<Envelope<HealthSummaryData>>(saPage, 'GET', '/health/summary', saAuth)
       expect(healthRes.status).toBe(200)
       const serialized = JSON.stringify(healthRes.body.data)
-      expect(serialized).toContain('ChangeNotifications')
-      expect(serialized).toContain('DocumentStorageCleanups')
+      const queues = healthRes.body.data.queues ?? []
+      expect(queues.map((q) => q.name).sort()).toEqual(['change_notifications', 'document_storage_cleanups'])
+      for (const queue of queues) {
+        expect(Number.isInteger(queue.pending_count)).toBe(true)
+        expect(Number.isInteger(queue.retrying_count)).toBe(true)
+      }
       expect(serialized).not.toContain('NaN')
     } finally {
       await crmCtx.close()
@@ -4638,8 +4606,10 @@ test.describe('Tier 2: Boundary & Corner Cases (F6–F10)', () => {
       )
       expect(sessionsRes.status).toBe(200)
       const sessions = extractListItems(sessionsRes.body.data)
-      const current = sessions.find((s) => s.is_current || s.current)
-      expect(current).toBeDefined()
+      const currentSessions = sessions.filter((s) => s.is_current_session)
+      expect(currentSessions).toHaveLength(1)
+      const current = currentSessions[0]
+      expect(current.user_email).toBe(sa.email)
 
       const selfRevoke = await adminApi<ProblemJson>(page, 'DELETE', `/security/sessions/${current!.id}`, auth)
       expect(selfRevoke.status).toBe(409)
@@ -4661,25 +4631,19 @@ test.describe('Tier 2: Boundary & Corner Cases (F6–F10)', () => {
       const auth = await getBrowserAuth(page)
       const cur = await getSecuritySettings(page, auth)
 
-      const missing = await adminApi(page, 'PUT', '/security/settings', auth, {
-        body: {
-          require_admin_mfa: cur.body.data.require_admin_mfa,
-          ip_whitelist_enabled: false,
-          whitelisted_cidrs: [],
-          admin_session_timeout_minutes: cur.body.data.admin_session_timeout_minutes,
-        },
-      })
+      const body = {
+        require_admin_mfa: cur.body.data.require_admin_mfa,
+        ip_whitelist_enabled: cur.body.data.ip_whitelist_enabled,
+        whitelisted_cidrs: cur.body.data.whitelisted_cidrs,
+        admin_session_timeout_minutes: cur.body.data.admin_session_timeout_minutes,
+      }
+      const missing = await adminApi(page, 'PUT', '/security/settings', auth, { body })
       expect(missing.status).toBe(428)
 
-      const stale = await adminApi(page, 'PUT', '/security/settings', auth, {
-        ifMatch: '"stale-security-etag"',
-        body: {
-          require_admin_mfa: cur.body.data.require_admin_mfa,
-          ip_whitelist_enabled: false,
-          whitelisted_cidrs: [],
-          admin_session_timeout_minutes: cur.body.data.admin_session_timeout_minutes,
-        },
-      })
+      const updated = await adminApi(page, 'PUT', '/security/settings', auth, { ifMatch: cur.etag, body })
+      expect(updated.status).toBe(200)
+
+      const stale = await adminApi(page, 'PUT', '/security/settings', auth, { ifMatch: cur.etag, body })
       expect(stale.status).toBe(412)
     } finally {
       await ctx.close()
@@ -4704,7 +4668,7 @@ test.describe('Tier 2: Boundary & Corner Cases (F6–F10)', () => {
       })
 
       const keyName = `AuditKey-${randomUUID().slice(0, 5)}`
-      const keyRes = await adminApi<Envelope<{ key?: string; plain_text_key?: string }>>(
+      const keyRes = await adminApi<Envelope<CreatedApiKeyRecord>>(
         page,
         'POST',
         '/settings/api-keys',
@@ -4712,7 +4676,7 @@ test.describe('Tier 2: Boundary & Corner Cases (F6–F10)', () => {
         { body: { name: keyName } }
       )
       expect([200, 201]).toContain(keyRes.status)
-      const rawKey = keyRes.body.data.key ?? keyRes.body.data.plain_text_key ?? ''
+      const rawKey = keyRes.body.data.full_key
       expect(rawKey).toMatch(/^rk_live_/)
 
       const logsRes = await adminApi<Envelope<{ items?: AuditLogRecord[] } | AuditLogRecord[]>>(
@@ -4861,8 +4825,14 @@ test.describe('Tier 2: Boundary & Corner Cases (F6–F10)', () => {
       })
       expect(missing.status).toBe(428)
 
+      const updated = await adminApi(page, 'PATCH', `/support/tickets/${created.body.data.id}`, auth, {
+        ifMatch: created.etag,
+        body: { priority: 'high' },
+      })
+      expect(updated.status).toBe(200)
+
       const stale = await adminApi(page, 'PATCH', `/support/tickets/${created.body.data.id}`, auth, {
-        ifMatch: '"stale-ticket-version"',
+        ifMatch: created.etag,
         body: { status: 'in_progress' },
       })
       expect(stale.status).toBe(412)
@@ -5000,8 +4970,22 @@ test.describe('Tier 2: Boundary & Corner Cases (F6–F10)', () => {
       })
       expect(missing.status).toBe(428)
 
+      // A malformed tag is rejected as 400 invalid_version (backend-wide rule), so "stale" means a real
+      // version that a later save has superseded.
+      const bump = await adminApi(page, 'PUT', '/settings', auth, {
+        ifMatch: init.etag,
+        body: {
+          platform_name: original.platform_name,
+          support_email: original.support_email,
+          default_trial_days: original.default_trial_days === 30 ? 31 : 30,
+          default_plan_code: original.default_plan_code ?? original.default_plan ?? 'pro',
+        },
+      })
+      expect(bump.status).toBe(200)
+      expect(bump.etag).not.toBe(init.etag)
+
       const stale = await adminApi(page, 'PUT', '/settings', auth, {
-        ifMatch: '"stale-settings-etag"',
+        ifMatch: init.etag,
         body: {
           platform_name: original.platform_name,
           support_email: original.support_email,
@@ -5120,7 +5104,7 @@ test.describe('Tier 2: Boundary & Corner Cases (F6–F10)', () => {
       await loginAsSuperAdmin(page, sa.email, sa.password)
       const auth = await getBrowserAuth(page)
       const keyName = `MaskCheck-${randomUUID().slice(0, 6)}`
-      const created = await adminApi<Envelope<{ key?: string; plain_text_key?: string; key_prefix: string }>>(
+      const created = await adminApi<Envelope<CreatedApiKeyRecord>>(
         page,
         'POST',
         '/settings/api-keys',
@@ -5128,14 +5112,14 @@ test.describe('Tier 2: Boundary & Corner Cases (F6–F10)', () => {
         { body: { name: keyName } }
       )
       expect([200, 201]).toContain(created.status)
-      const secret = created.body.data.key ?? created.body.data.plain_text_key ?? ''
+      const secret = created.body.data.full_key
       expect(secret).toMatch(/^rk_live_/)
 
       const settingsRes = await adminApi<Envelope<Record<string, unknown>>>(page, 'GET', '/settings', auth)
       expect(settingsRes.status).toBe(200)
       const serialized = JSON.stringify(settingsRes.body.data)
       expect(serialized).toContain(keyName)
-      expect(serialized).toContain(created.body.data.key_prefix)
+      expect(serialized).toContain(created.body.data.key.key_prefix)
       expect(serialized).not.toContain(secret)
     } finally {
       await ctx.close()
@@ -5282,6 +5266,7 @@ test.describe('Tier 3: Cross-Feature Combinations', () => {
     request,
   }) => {
     const sa = await bootstrapSuperAdmin(request, 't3-03')
+    await warmDevRoute(request, '/contacts')
     const crmCtx = await browser.newContext({ baseURL: BASE_URL })
     const crmPage = await crmCtx.newPage()
     const saCtx = await browser.newContext({ baseURL: BASE_URL })
@@ -5294,10 +5279,17 @@ test.describe('Tier 3: Cross-Feature Combinations', () => {
       let wsFrameCount = 0
       let revokedFrameReceived = false
       let wsClosed = false
+      // Track only the newest hub socket: the post-login landing page may already have opened one,
+      // and navigating below closes it. That close says nothing about revocation.
+      let activeHubSocket: WebSocket | null = null
       crmPage.on('websocket', (ws) => {
         if (!ws.url().includes('/hubs/realtime')) return
+        activeHubSocket = ws
         wsConnected = true
+        wsFrameCount = 0
+        wsClosed = false
         ws.on('framereceived', ({ payload }) => {
+          if (ws !== activeHubSocket) return
           wsFrameCount++
           const text = typeof payload === 'string' ? payload : payload.toString('utf-8')
           if (text.includes('subscription-revoked') || text.includes('subscription_forbidden')) {
@@ -5305,7 +5297,7 @@ test.describe('Tier 3: Cross-Feature Combinations', () => {
           }
         })
         ws.on('close', () => {
-          wsClosed = true
+          if (ws === activeHubSocket) wsClosed = true
         })
       })
 
@@ -5411,7 +5403,10 @@ test.describe('Tier 3: Cross-Feature Combinations', () => {
       expect(member).toBeDefined()
 
       await saPage.goto(`/super-admin/users/${member!.id}`, { waitUntil: 'domcontentloaded' })
-      await expect(saPage.getByText(memberEmail)).toBeVisible({ timeout: 20000 })
+      await expect(mainContent(saPage).getByRole('textbox', { name: /^(?:Email|البريد الإلكتروني)$/i })).toHaveValue(
+        memberEmail,
+        { timeout: 20000 },
+      )
       await expect(saPage.locator(`a[href="/super-admin/tenants/${tenant.id}"]`)).toBeVisible()
     } finally {
       await saCtx.close()
@@ -5480,7 +5475,7 @@ test.describe('Tier 3: Cross-Feature Combinations', () => {
       const totpA = await enrollTotpViaUi(pageA, saMfa.password)
       await pageA.locator('input[type="email"]').fill(saMfa.email)
       await pageA.locator('input[type="password"]').fill(saMfa.password)
-      await pageA.getByRole('button', { name: /Sign in|تسجيل الدخول/i }).click()
+      await pageA.getByRole('button', { name: /^(?:Sign in|تسجيل الدخول)$/i }).click()
       await pageA.getByLabel(/Authenticator code|رمز المصادقة/i).fill(generateTotp(totpA))
       await pageA.getByRole('button', { name: /Verify code|تحقق/i }).click()
       await pageA.waitForURL(/\/super-admin\/tenants/, { timeout: 60000 })
@@ -5508,7 +5503,7 @@ test.describe('Tier 3: Cross-Feature Combinations', () => {
       const totpB = await enrollTotpViaUi(pageB, saTarget.password)
       await pageB.locator('input[type="email"]').fill(saTarget.email)
       await pageB.locator('input[type="password"]').fill(saTarget.password)
-      await pageB.getByRole('button', { name: /Sign in|تسجيل الدخول/i }).click()
+      await pageB.getByRole('button', { name: /^(?:Sign in|تسجيل الدخول)$/i }).click()
       await pageB.getByLabel(/Authenticator code|رمز المصادقة/i).fill(generateTotp(totpB))
       await pageB.getByRole('button', { name: /Verify code|تحقق/i }).click()
       await pageB.waitForURL(/\/super-admin\/tenants/, { timeout: 60000 })
@@ -5624,7 +5619,7 @@ test.describe('Tier 3: Cross-Feature Combinations', () => {
 
       const mid = await adminApi<Envelope<UsageSummaryData>>(saPage, 'GET', '/usage/summary', saAuth)
       expect(mid.status).toBe(200)
-      const midMetrics = getUsageTenantMetrics(findUsageTenant(mid.body.data, owner.workspaceId, owner.workspaceName))
+      const midMetrics = getUsageTenantMetrics(findUsageTenant(mid.body.data, owner.workspaceId))
       expect(midMetrics.storageBytes).toBe(docBytes)
       expect(midMetrics.records).toBeGreaterThanOrEqual(2)
 
@@ -5633,7 +5628,7 @@ test.describe('Tier 3: Cross-Feature Combinations', () => {
 
       const end = await adminApi<Envelope<UsageSummaryData>>(saPage, 'GET', '/usage/summary', saAuth)
       expect(end.status).toBe(200)
-      const endMetrics = getUsageTenantMetrics(findUsageTenant(end.body.data, owner.workspaceId, owner.workspaceName))
+      const endMetrics = getUsageTenantMetrics(findUsageTenant(end.body.data, owner.workspaceId))
       expect(endMetrics.storageBytes).toBe(0)
       expect(endMetrics.records).toBeLessThan(midMetrics.records)
     } finally {
@@ -5724,15 +5719,17 @@ test.describe('Tier 3: Cross-Feature Combinations', () => {
       })
 
       const keyName = `T310Key-${randomUUID().slice(0, 5)}`
-      const keyRes = await adminApi<Envelope<{ id: string; key?: string; plain_text_key?: string }>>(
+      const keyRes = await adminApi<Envelope<CreatedApiKeyRecord>>(
         page,
         'POST',
         '/settings/api-keys',
         auth,
         { body: { name: keyName } }
       )
-      const rawKey = keyRes.body.data.key ?? keyRes.body.data.plain_text_key ?? ''
-      await adminApi(page, 'DELETE', `/settings/api-keys/${keyRes.body.data.id}`, auth)
+      expect(keyRes.status).toBe(201)
+      const rawKey = keyRes.body.data.full_key
+      expect(rawKey).toMatch(/^rk_live_/)
+      expect((await adminApi(page, 'DELETE', `/settings/api-keys/${keyRes.body.data.key.id}`, auth)).status).toBe(204)
 
       const hookUrl = `https://hooks.example.test/t310-${randomUUID().slice(0, 5)}`
       const hookRes = await adminApi<Envelope<{ id: string }>>(page, 'POST', '/settings/webhooks', auth, {
@@ -5750,9 +5747,7 @@ test.describe('Tier 3: Cross-Feature Combinations', () => {
       const logJson = JSON.stringify(logs.body.data)
       expect(logJson).toContain(keyName)
       expect(logJson).toContain(hookUrl)
-      if (rawKey) {
-        expect(logJson).not.toContain(rawKey)
-      }
+      expect(logJson).not.toContain(rawKey)
     } finally {
       if (auth && original) {
         const latest = await getGeneralSettings(page, auth)
@@ -5799,7 +5794,10 @@ test.describe('Tier 3: Cross-Feature Combinations', () => {
       expect(upd.status).toBe(200)
 
       await page.goto('/super-admin/tenants/new', { waitUntil: 'domcontentloaded' })
-      await expect(page.getByText(/Enterprise|المؤسسية/i).first()).toBeVisible({ timeout: 20000 })
+      // The plan select (not the hidden native <option>) must start on the new default plan.
+      await expect(
+        mainContent(page).getByRole('combobox').filter({ hasText: /^(?:Enterprise|المؤسسات \(Enterprise\))$/ })
+      ).toBeVisible({ timeout: 20000 })
     } finally {
       if (auth && original) {
         const latest = await getGeneralSettings(page, auth)
@@ -5896,16 +5894,19 @@ test.describe('Tier 4: Real-World Application Scenarios', () => {
       await saPage.getByLabel(/Admin full name|الاسم الكامل/i).or(saPage.locator('input[name="adminFullName"]')).first().fill('Nile Owner')
       await saPage.getByLabel(/Admin email|بريد المشرف|البريد الإلكتروني/i).or(saPage.locator('input[name="adminEmail"]')).first().fill(ownerEmail)
       await saPage.getByLabel(/password|كلمة المرور/i).or(saPage.locator('input[name="adminPassword"]')).first().fill(ownerPass)
-      const limitInput = saPage.locator('input[type="number"]').first()
-      await limitInput.fill('1')
+      await saPage.getByRole('combobox').filter({ hasText: /USD|EGP/i }).click()
+      await saPage.getByRole('option', { name: /\(EGP\)$/i }).click()
+      await saPage.getByRole('spinbutton', { name: /Seat limit|حد المقاعد/i }).fill('1')
 
       const createTenantPromise = saPage.waitForResponse(
         (res) => res.url().includes('/api/v1/admin/tenants') && res.request().method() === 'POST'
       )
-      await saPage.getByRole('button', { name: /Create Client Account|إنشاء حساب عميل/i }).click()
+      await saPage.getByRole('button', { name: /^(?:Create tenant|إنشاء العميل)$/i }).click()
       const createdRes = await createTenantPromise
       expect(createdRes.status()).toBe(201)
       const tenant = ((await createdRes.json()) as Envelope<TenantRecord>).data
+      expect(tenant.currency).toBe('EGP')
+      expect(tenant.user_limit).toBe(1)
       await saPage.waitForURL(/\/super-admin\/tenants$/, { timeout: 30000 })
 
       // 2. Owner logs into CRM, creates a contact, and hits 409 seat_limit_reached on 2nd seat
@@ -5925,12 +5926,14 @@ test.describe('Tier 4: Real-World Application Scenarios', () => {
 
       // 3. SuperAdmin raises user_limit on /tenants/[id], creates & pays EGP invoice on /billing
       await saPage.goto(`/super-admin/tenants/${tenant.id}`, { waitUntil: 'domcontentloaded' })
-      await saPage.locator('input[type="number"]').first().fill('5')
+      await saPage.getByRole('spinbutton', { name: /Seat limit|حد المقاعد/i }).fill('5')
       const raisePatch = saPage.waitForResponse(
         (res) => res.url().includes(`/api/v1/admin/tenants/${tenant.id}`) && res.request().method() === 'PATCH'
       )
       await saPage.getByRole('button', { name: /Save changes|حفظ التغييرات/i }).click()
-      expect((await raisePatch).status()).toBe(200)
+      const raisedRes = await raisePatch
+      expect(raisedRes.status()).toBe(200)
+      expect(((await raisedRes.json()) as Envelope<TenantRecord>).data.user_limit).toBe(5)
 
       const inv = await createInvoiceViaAdminApi(saPage, saAuth, {
         workspaceId: tenant.id,
@@ -6068,7 +6071,7 @@ test.describe('Tier 4: Real-World Application Scenarios', () => {
       const totpKey = await enrollTotpViaUi(resPage, responder.password)
       await resPage.locator('input[type="email"]').fill(responder.email)
       await resPage.locator('input[type="password"]').fill(responder.password)
-      await resPage.getByRole('button', { name: /Sign in|تسجيل الدخول/i }).click()
+      await resPage.getByRole('button', { name: /^(?:Sign in|تسجيل الدخول)$/i }).click()
       await resPage.getByLabel(/Authenticator code|رمز المصادقة/i).fill(generateTotp(totpKey))
       await resPage.getByRole('button', { name: /Verify code|تحقق/i }).click()
       await resPage.waitForURL(/\/super-admin\/tenants/, { timeout: 60000 })
@@ -6120,9 +6123,10 @@ test.describe('Tier 4: Real-World Application Scenarios', () => {
       expect(hardenRes.status).toBe(200)
 
       // Rotate API key: generate new key & revoke old key on /settings
-      const oldKey = await adminApi<Envelope<{ id: string }>>(resPage, 'POST', '/settings/api-keys', resAuth, {
+      const oldKey = await adminApi<Envelope<CreatedApiKeyRecord>>(resPage, 'POST', '/settings/api-keys', resAuth, {
         body: { name: `LegacyKey-${randomUUID().slice(0, 5)}` },
       })
+      expect(oldKey.status).toBe(201)
       const newKeyName = `RotatedKey-${randomUUID().slice(0, 5)}`
       await resPage.goto('/super-admin/settings', { waitUntil: 'domcontentloaded' })
       await resPage.getByRole('button', { name: /Generate|إنشاء مفتاح/i }).first().click()
@@ -6135,7 +6139,7 @@ test.describe('Tier 4: Real-World Application Scenarios', () => {
       expect([200, 201]).toContain((await genPromise).status())
       await resPage.keyboard.press('Escape')
 
-      expect((await adminApi(resPage, 'DELETE', `/settings/api-keys/${oldKey.body.data.id}`, resAuth)).status).toBeLessThan(
+      expect((await adminApi(resPage, 'DELETE', `/settings/api-keys/${oldKey.body.data.key.id}`, resAuth)).status).toBeLessThan(
         300
       )
 
@@ -6201,7 +6205,7 @@ test.describe('Tier 4: Real-World Application Scenarios', () => {
       // Filter overdue in AR/RTL /billing
       await page.goto('/super-admin/billing', { waitUntil: 'domcontentloaded' })
       await expectShellDirection(page, 'ar', 'rtl')
-      await page.locator('table').getByRole('combobox').first().click()
+      await mainContent(page).getByRole('combobox', { name: 'الحالة', exact: true }).click()
       await expectPortalDirection(page.getByRole('listbox'), 'rtl')
       await page.getByRole('option', { name: /متأخرة|Overdue/i }).click()
       await expect(page.getByText(invEgp.invoice_number)).toBeVisible({ timeout: 20000 })
@@ -6226,19 +6230,20 @@ test.describe('Tier 4: Real-World Application Scenarios', () => {
       await page.goto('/super-admin/billing', { waitUntil: 'domcontentloaded' })
       const invRow = page.getByRole('row').filter({ hasText: invEgp.invoice_number })
       await expect(invRow).toBeVisible({ timeout: 20000 })
-      const markPaidPromise = page.waitForResponse(
-        (res) =>
-          res.url().includes(`/api/v1/admin/billing/invoices/${invEgp.id}/mark-paid`) &&
-          res.request().method() === 'POST'
-      )
-      await invRow.getByRole('button', { name: /تحديد كمدفوعة|Mark as Paid/i }).click()
-      const markPaidRes = await markPaidPromise
+      const [markPaidRes] = await Promise.all([
+        page.waitForResponse(
+          (res) =>
+            res.url().includes(`/api/v1/admin/billing/invoices/${invEgp.id}/mark-paid`) &&
+            res.request().method() === 'POST',
+        ),
+        invRow.getByRole('button', { name: 'وسم كمدفوعة', exact: true }).click(),
+      ])
       expect(markPaidRes.status()).toBe(200)
       expect(markPaidRes.request().headers()['if-match']).toBeTruthy()
       await page.reload({ waitUntil: 'domcontentloaded' })
-      await expect(page.getByRole('row').filter({ hasText: invEgp.invoice_number }).getByText(/مدفوعة|Paid/i)).toBeVisible({
-        timeout: 20000,
-      })
+      await expect(
+        page.getByRole('row').filter({ hasText: invEgp.invoice_number }).getByText('مدفوعة', { exact: true }),
+      ).toBeVisible({ timeout: 20000 })
 
       const bcRes = await adminApi<Envelope<{ recipient_count: number }>>(page, 'POST', '/support/broadcasts', auth, {
         body: { title: `إشعار فوترة ${randomUUID().slice(0, 4)}`, message: 'تم تحديث نظام الفوترة.', audience: 'active_only' },
@@ -6252,6 +6257,7 @@ test.describe('Tier 4: Real-World Application Scenarios', () => {
 
   test('T4-S5 (EN): Cross-Tenant Multi-Workspace Auto-Link User Lifecycle & Deactivation/Reactivation', async ({
     browser,
+    page: reloginPage,
     request,
   }) => {
     const sa = await bootstrapSuperAdmin(request, 't4-s5')
@@ -6272,11 +6278,11 @@ test.describe('Tier 4: Real-World Application Scenarios', () => {
         adminPassword: '',
       })
 
-      // User logs into CRM and verifies >= 2 workspaces in /auth/me
-      await loginCrmUser(userPage, wsA.email, wsA.password)
+      // The signed-in owner can see both workspaces after linking.
       const userAuth = await getBrowserAuth(userPage)
       const meRes = await rawFetch<Envelope<{ workspaces: { id: string }[] }>>(userPage, 'GET', '/auth/me', userAuth)
-      expect(meRes.body.data.workspaces.length).toBeGreaterThanOrEqual(2)
+      expect(meRes.status).toBe(200)
+      expect(meRes.body.data.workspaces.map(({ id }) => id)).toEqual(expect.arrayContaining([wsA.workspaceId, wsB.id]))
 
       // SuperAdmin views /users/[id], navigates to linked tenants, deactivates then reactivates user
       const uList = await adminApi<Envelope<{ items?: UserRecord[] } | UserRecord[]>>(
@@ -6299,15 +6305,15 @@ test.describe('Tier 4: Real-World Application Scenarios', () => {
       const row = saPage.getByRole('row').filter({ hasText: wsA.email })
       await row.getByRole('button', { name: /Deactivate|تعطيل/i }).click()
       await saPage.getByRole('alertdialog').getByRole('button', { name: /Deactivate|تعطيل/i }).click()
-      await expect(row.getByText(/Deactivated|Inactive|معطّل|غير نشط/i).first()).toBeVisible({ timeout: 20000 })
+      await expect(row.getByText(/^(?:Deactivated|معطّل)$/i)).toBeVisible({ timeout: 20000 })
 
       expect([401, 403]).toContain((await crmApi(userPage, 'GET', '/contacts?page=1&limit=5', userAuth)).status)
 
       await row.getByRole('button', { name: /Reactivate|إعادة تفعيل/i }).click()
       await saPage.getByRole('alertdialog').getByRole('button', { name: /Reactivate|إعادة تفعيل/i }).click()
-      await expect(row.getByText(/Active|نشط/i).first()).toBeVisible({ timeout: 20000 })
+      await expect(row.getByText(/^(?:Active|نشط)$/i)).toBeVisible({ timeout: 20000 })
 
-      await loginCrmUser(userPage, wsA.email, wsA.password)
+      await loginCrmUser(reloginPage, wsA.email, wsA.password)
     } finally {
       await userCtx.close()
       await saCtx.close()
@@ -6334,7 +6340,10 @@ test.describe('Tier 4: Real-World Application Scenarios', () => {
 
       // 1. Update General Settings via UI
       const updatedName = `روتين المنصة ${randomUUID().slice(0, 4)}`
-      await page.locator('input').first().fill(updatedName)
+      // Scope to <main>: the page's first input is the sidebar search box.
+      const platformNameInput = () =>
+        mainContent(page).getByLabel(/Platform name|اسم المنصة/i).or(mainContent(page).locator('input').first()).first()
+      await platformNameInput().fill(updatedName)
       const saveGen = page.waitForResponse(
         (res) => res.url().includes('/api/v1/admin/settings') && !res.url().includes('/email-templates') && res.request().method() === 'PUT'
       )
@@ -6373,7 +6382,7 @@ test.describe('Tier 4: Real-World Application Scenarios', () => {
 
       await page.reload({ waitUntil: 'domcontentloaded' })
       await expectShellDirection(page, 'ar', 'rtl')
-      await expect(page.locator('input').first()).toHaveValue(updatedName)
+      await expect(platformNameInput()).toHaveValue(updatedName)
       const hookRow = page.locator('div, tr').filter({ hasText: validHook }).filter({
         has: page.getByRole('switch'),
       }).last()

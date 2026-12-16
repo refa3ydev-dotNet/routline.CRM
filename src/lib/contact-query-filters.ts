@@ -7,7 +7,22 @@ const aliases: Record<string, string> = {
   contactOwner: 'owner_id', owner: 'owner_id', leadStatus: 'lead_status',
   lifecycleStage: 'lifecycle_stage', createDate: 'created_at', 'create-date': 'created_at',
   'last-modified-date': 'updated_at', 'company-name': 'company.name',
-  'record-id': 'id', 'Rootline-score': 'Rootline_score', lastActivity: 'last_activity_at',
+  'record-id': 'id', 'Rootline-score': 'Rootline_score',
+  'job-title': 'job_title', 'state-region': 'state', 'state-region-code': 'state_code',
+  'country-region': 'country', 'country-region-code': 'country_code',
+  'phone-number': 'phone', 'mobile-phone-number': 'mobile_phone',
+  'whatsapp-phone-number': 'whatsapp_phone',
+  lastActivity: 'last_activity_at', 'last-activity-date': 'last_activity_at',
+  'next-activity-date': 'next_activity_date', 'last-contacted': 'last_contacted_at',
+  'number-of-sales-activities': 'sales_activities_count',
+  'number-of-times-contacted': 'times_contacted',
+  'number-of-associated-deals': 'associated_deals_count',
+  'first-deal-created-date': 'first_deal_created_date',
+  'recent-deal-close-date': 'recent_deal_close_date',
+  'recent-deal-amount': 'recent_deal_amount',
+  'total-revenue': 'total_deal_revenue',
+  'first-order-closed-date': 'first_order_closed_date',
+  'recent-closed-order-date': 'recent_closed_order_date',
 }
 const normalized = (value: string) => value.toLowerCase().replace(/[^a-z0-9]/g, '')
 

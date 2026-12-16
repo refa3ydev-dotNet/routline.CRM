@@ -6,7 +6,7 @@ import { useEffectivePermissions } from '@/hooks/use-effective-permissions';
 import { toast } from 'sonner';
 import {
   ChevronDown, ChevronLeft, ChevronRight, MoreHorizontal, Plus, X, UserPlus, Users,
-  Search, ArrowUpDown, Copy, Trash2, ExternalLink, Check, Pencil,
+  Search, ArrowUpDown, Copy, Trash2, ExternalLink, Check, Pencil, Eye, EyeOff, KeyRound,
 } from 'lucide-react';
 
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -76,6 +76,45 @@ const SORT_KEYS: Record<'name' | 'role' | 'status', SettingsKey> = {
 
 const AVATAR_BG = 'bg-[var(--color-hs-border)]'
 const PAGE_SIZE = 50
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/
+
+function meetsPasswordPolicy(password: string): boolean {
+  return (
+    password.length >= 12 &&
+    password.length <= 128 &&
+    /[A-Z]/.test(password) &&
+    /[a-z]/.test(password) &&
+    /[0-9]/.test(password) &&
+    /[^A-Za-z0-9]/.test(password)
+  )
+}
+
+function generateStrongPassword(length = 16): string {
+  const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ'
+  const lower = 'abcdefghijkmnopqrstuvwxyz'
+  const digits = '23456789'
+  const symbols = '!@#$%^&*_-+='
+  const all = upper + lower + digits + symbols
+  const pick = (charset: string) => {
+    const buf = new Uint32Array(1)
+    const max = Math.floor(0x100000000 / charset.length) * charset.length
+    let value = 0
+    do {
+      crypto.getRandomValues(buf)
+      value = buf[0]
+    } while (value >= max)
+    return charset[value % charset.length]
+  }
+  const chars = [pick(upper), pick(lower), pick(digits), pick(symbols)]
+  while (chars.length < length) chars.push(pick(all))
+  for (let i = chars.length - 1; i > 0; i--) {
+    const buf = new Uint32Array(1)
+    crypto.getRandomValues(buf)
+    const j = buf[0] % (i + 1)
+    ;[chars[i], chars[j]] = [chars[j], chars[i]]
+  }
+  return chars.join('')
+}
 
 export default function UsersTeamsPage() {
   const { workspaceId } = useAuth()
@@ -118,6 +157,7 @@ export default function UsersTeamsPage() {
   const [createTeamOpen, setCreateTeamOpen] = useState(false)
   const [teamName, setTeamName] = useState('')
   const [teamDesc, setTeamDesc] = useState('')
+  const [teamErrors, setTeamErrors] = useState<{ name?: string }>({})
   const [isCreatingTeam, setIsCreatingTeam] = useState(false)
 
   // ── Create-user dialog ──
@@ -125,7 +165,13 @@ export default function UsersTeamsPage() {
   const [inviteName, setInviteName] = useState('')
   const [inviteEmail, setInviteEmail] = useState('')
   const [invitePassword, setInvitePassword] = useState('')
+  const [showInvitePassword, setShowInvitePassword] = useState(false)
   const [inviteRole, setInviteRole] = useState('member')
+  const [inviteErrors, setInviteErrors] = useState<{
+    name?: string
+    email?: string
+    password?: string
+  }>({})
   const [isInviting, setIsInviting] = useState(false)
 
   // ── Column visibility (presentation only — never filters data) ──
@@ -266,15 +312,43 @@ export default function UsersTeamsPage() {
     }
   }
 
+  const handleGenerateInvitePassword = async () => {
+    const generated = generateStrongPassword(16)
+    setInvitePassword(generated)
+    setShowInvitePassword(true)
+    setInviteErrors(prev => ({ ...prev, password: undefined }))
+    try {
+      await navigator.clipboard.writeText(generated)
+      toast.success(t('users.passwordGenerated'))
+    } catch {
+      toast.success(t('users.passwordGeneratedNoCopy'))
+    }
+  }
+
   const handleInvite = async () => {
-    if (!inviteEmail || !inviteName || !invitePassword) return
+    const nextErrors: { name?: string; email?: string; password?: string } = {}
+    const trimmedName = inviteName.trim()
+    const trimmedEmail = inviteEmail.trim()
+
+    if (!trimmedName) nextErrors.name = t('users.validation.nameRequired')
+    else if (trimmedName.length > 200) nextErrors.name = t('users.validation.nameTooLong')
+
+    if (!trimmedEmail) nextErrors.email = t('users.validation.emailRequired')
+    else if (!EMAIL_REGEX.test(trimmedEmail)) nextErrors.email = t('users.validation.emailInvalid')
+
+    if (!invitePassword) nextErrors.password = t('users.validation.passwordRequired')
+    else if (!meetsPasswordPolicy(invitePassword)) nextErrors.password = t('users.validation.passwordPolicy')
+
+    setInviteErrors(nextErrors)
+    if (Object.keys(nextErrors).length > 0) return
+
     setIsInviting(true)
     try {
       const created = await usersTeamsService.createMember({
-        name: inviteName.trim(), email: inviteEmail.trim(), password: invitePassword, role: inviteRole,
+        name: trimmedName, email: trimmedEmail, password: invitePassword, role: inviteRole,
       })
       toast.success(settingsFill(t('users.created'), { name: created.name }))
-      setInviteName(''); setInviteEmail(''); setInvitePassword(''); setInviteRole('member')
+      setInviteName(''); setInviteEmail(''); setInvitePassword(''); setShowInvitePassword(false); setInviteRole('member'); setInviteErrors({})
       setInviteOpen(false)
       await fetchMembers()
     } catch (err: unknown) {
@@ -376,12 +450,17 @@ export default function UsersTeamsPage() {
   const handleCreateTeam = async () => {
     // Creating a team needs settings.teams manage; the trigger is disabled, and the handler refuses too.
     if (!permissionsLoaded || !canManageTeams) return
-    if (!teamName.trim()) return
+    const trimmedName = teamName.trim()
+    if (!trimmedName) {
+      setTeamErrors({ name: t('teams.validation.nameRequired') })
+      return
+    }
+    setTeamErrors({})
     setIsCreatingTeam(true)
     try {
-      await usersTeamsService.createTeam(teamName.trim(), teamDesc.trim() || null)
-      toast.success(settingsFill(t('teams.created'), { name: teamName }))
-      setTeamName(''); setTeamDesc('')
+      await usersTeamsService.createTeam(trimmedName, teamDesc.trim() || null)
+      toast.success(settingsFill(t('teams.created'), { name: trimmedName }))
+      setTeamName(''); setTeamDesc(''); setTeamErrors({})
       setCreateTeamOpen(false)
       await fetchTeams()
     } catch (err: unknown) {
@@ -467,7 +546,16 @@ export default function UsersTeamsPage() {
                       <DropdownMenuItem onClick={handleExportUsers}>{t('users.exportUsers')}</DropdownMenuItem>
                     </DropdownMenuContent>
                   </DropdownMenu>
-                  <Dialog open={inviteOpen} onOpenChange={setInviteOpen}>
+                  <Dialog
+                    open={inviteOpen}
+                    onOpenChange={(open) => {
+                      setInviteOpen(open)
+                      if (!open) {
+                        setInviteErrors({})
+                        setShowInvitePassword(false)
+                      }
+                    }}
+                  >
                     <DialogTrigger asChild>
                       <Button
                         size="sm"
@@ -486,36 +574,92 @@ export default function UsersTeamsPage() {
                         </DialogDescription>
                       </DialogHeader>
                       <div className="space-y-4 py-4">
-                        <div className="space-y-2">
-                          <Label className="text-[13px] font-bold text-foreground">{t('users.name')}</Label>
+                        <div className="space-y-1.5">
+                          <Label htmlFor="invite-name" className="text-[13px] font-bold text-foreground">
+                            {t('users.name')} <span className="text-destructive">*</span>
+                          </Label>
                           <Input
+                            id="invite-name"
+                            aria-invalid={Boolean(inviteErrors.name) || undefined}
                             value={inviteName}
-                            onChange={e => setInviteName(e.target.value)}
+                            onChange={e => {
+                              setInviteName(e.target.value)
+                              if (inviteErrors.name) setInviteErrors(prev => ({ ...prev, name: undefined }))
+                            }}
                             placeholder={t('users.namePlaceholder')}
                             className="border-border h-10 focus-visible:ring-primary"
                           />
+                          {inviteErrors.name && (
+                            <p role="alert" className="text-xs text-destructive">{inviteErrors.name}</p>
+                          )}
                         </div>
-                        <div className="space-y-2">
-                          <Label className="text-[13px] font-bold text-foreground">{t('users.emailAddress')}</Label>
+                        <div className="space-y-1.5">
+                          <Label htmlFor="invite-email" className="text-[13px] font-bold text-foreground">
+                            {t('users.emailAddress')} <span className="text-destructive">*</span>
+                          </Label>
                           <Input
+                            id="invite-email"
+                            type="email"
+                            aria-invalid={Boolean(inviteErrors.email) || undefined}
                             value={inviteEmail}
-                            onChange={e => setInviteEmail(e.target.value)}
+                            onChange={e => {
+                              setInviteEmail(e.target.value)
+                              if (inviteErrors.email) setInviteErrors(prev => ({ ...prev, email: undefined }))
+                            }}
                             placeholder={t('users.emailAddress')}
                             dir="ltr"
                             className="border-border h-10 focus-visible:ring-primary"
                           />
+                          {inviteErrors.email && (
+                            <p role="alert" className="text-xs text-destructive">{inviteErrors.email}</p>
+                          )}
                         </div>
-                        <div className="space-y-2">
-                          <Label className="text-[13px] font-bold text-foreground">{t('users.password')}</Label>
-                          <Input
-                            type="password"
-                            value={invitePassword}
-                            onChange={e => setInvitePassword(e.target.value)}
-                            placeholder={t('users.passwordPlaceholder')}
-                            className="border-border h-10 focus-visible:ring-primary"
-                          />
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <Label htmlFor="invite-password" className="text-[13px] font-bold text-foreground">
+                              {t('users.password')} <span className="text-destructive">*</span>
+                            </Label>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              onClick={handleGenerateInvitePassword}
+                              className="h-6 px-2 text-[11px] text-primary gap-1"
+                            >
+                              <KeyRound className="h-3 w-3" />
+                              {t('users.generatePassword')}
+                            </Button>
+                          </div>
+                          <div className="relative">
+                            <Input
+                              id="invite-password"
+                              type={showInvitePassword ? 'text' : 'password'}
+                              aria-invalid={Boolean(inviteErrors.password) || undefined}
+                              value={invitePassword}
+                              onChange={e => {
+                                setInvitePassword(e.target.value)
+                                if (inviteErrors.password) setInviteErrors(prev => ({ ...prev, password: undefined }))
+                              }}
+                              placeholder={t('users.passwordPlaceholder')}
+                              dir="ltr"
+                              className="border-border h-10 pe-9 focus-visible:ring-primary"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setShowInvitePassword(v => !v)}
+                              className="absolute end-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                              aria-label={showInvitePassword ? 'Hide password' : 'Show password'}
+                            >
+                              {showInvitePassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                            </button>
+                          </div>
+                          {inviteErrors.password ? (
+                            <p role="alert" className="text-xs text-destructive">{inviteErrors.password}</p>
+                          ) : (
+                            <p className="text-[11px] text-muted-foreground">{t('users.passwordHint')}</p>
+                          )}
                         </div>
-                        <div className="space-y-2">
+                        <div className="space-y-1.5">
                           <Label className="text-[13px] font-bold text-foreground">{t('users.role')}</Label>
                           <Select value={inviteRole} onValueChange={setInviteRole} dir={dir}>
                             <SelectTrigger className="border-border h-10 focus:ring-primary">
@@ -535,7 +679,7 @@ export default function UsersTeamsPage() {
                         </Button>
                         <Button
                           onClick={handleInvite}
-                          disabled={isInviting || !inviteEmail || !inviteName || invitePassword.length < 12}
+                          disabled={isInviting}
                           className="bg-primary text-primary-foreground hover:bg-primary/90 font-bold"
                         >
                           {isInviting ? t('users.creating') : t('users.createUser')}
@@ -915,7 +1059,13 @@ export default function UsersTeamsPage() {
             <p className="text-[14px] text-muted-foreground">
               {t('teams.intro')}
             </p>
-            <Dialog open={createTeamOpen} onOpenChange={setCreateTeamOpen}>
+            <Dialog
+              open={createTeamOpen}
+              onOpenChange={(open) => {
+                setCreateTeamOpen(open)
+                if (!open) setTeamErrors({})
+              }}
+            >
               <DialogTrigger asChild>
                 <Button className="bg-primary text-primary-foreground hover:bg-primary/90 font-bold gap-2" disabled={!permissionsLoaded || !canManageTeams}>
                   <Plus className="h-4 w-4" />
@@ -930,18 +1080,29 @@ export default function UsersTeamsPage() {
                   </DialogDescription>
                 </DialogHeader>
                 <div className="space-y-4 py-4">
-                  <div className="space-y-2">
-                    <Label className="text-[13px] font-bold text-foreground">{t('teams.name')}</Label>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="team-name" className="text-[13px] font-bold text-foreground">
+                      {t('teams.name')} <span className="text-destructive">*</span>
+                    </Label>
                     <Input
+                      id="team-name"
+                      aria-invalid={Boolean(teamErrors.name) || undefined}
                       value={teamName}
-                      onChange={e => setTeamName(e.target.value)}
+                      onChange={e => {
+                        setTeamName(e.target.value)
+                        if (teamErrors.name) setTeamErrors({})
+                      }}
                       placeholder={t('teams.namePlaceholder')}
                       className="border-border h-10 focus-visible:ring-primary"
                     />
+                    {teamErrors.name && (
+                      <p role="alert" className="text-xs text-destructive">{teamErrors.name}</p>
+                    )}
                   </div>
-                  <div className="space-y-2">
-                    <Label className="text-[13px] font-bold text-foreground">{t('teams.description')}</Label>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="team-desc" className="text-[13px] font-bold text-foreground">{t('teams.description')}</Label>
                     <Input
+                      id="team-desc"
                       value={teamDesc}
                       onChange={e => setTeamDesc(e.target.value)}
                       placeholder={t('teams.descriptionPlaceholder')}
@@ -955,7 +1116,7 @@ export default function UsersTeamsPage() {
                   </Button>
                   <Button
                     onClick={handleCreateTeam}
-                    disabled={isCreatingTeam || !teamName.trim()}
+                    disabled={isCreatingTeam}
                     className="bg-primary text-primary-foreground hover:bg-primary/90 font-bold"
                   >
                     {isCreatingTeam ? t('teams.creating') : t('teams.create')}

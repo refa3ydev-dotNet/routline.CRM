@@ -16,8 +16,9 @@ import type { PropertyFromDB } from "@/hooks/use-properties"
  */
 const state = vi.hoisted(() => ({
   language: 'en' as 'en' | 'ar',
+  tablePreferences: { pagination: 25 } as Record<string, unknown>,
   rows: [
-    { id: "A", name: "Alpha", industry: "Software", created_at: "2026-10-30", updated_at: "2026-10-30" },
+    { id: "A", name: "Alpha", industry: "Software", created_at: "2026-10-30", updated_at: "2026-10-30", version: "AAAAAAAAB9A=" },
     { id: "B", name: "Beta", created_at: "2026-10-30", updated_at: "2026-10-30" },
   ] as unknown as Company[],
   owners: [{ id: "member-A", clerk_user_id: "clerk-A", first_name: "Omar", last_name: "Ali" }],
@@ -36,23 +37,47 @@ const state = vi.hoisted(() => ({
     pagination: { page: number; onPageChange: (page: number) => void } | undefined
     onUpdateCell: (row: Company, columnId: string, value: string | number | boolean | null) => Promise<void>
   },
-  board: null as null | { columns: { label: string }[]; card: React.ReactNode },
+  board: null as null | { data: Company[]; columns: { id: string; label: string; count?: number; nextPage?: number | null }[]; card: React.ReactNode
+    onDragEnd?: (result: { active: string; over: string | null; overColumn?: string }) => void },
+  /** The server board (C6); answers like the endpoint unless a test sets its own reply. */
+  boardQuery: vi.fn(),
+  /** Captures the realtime subscription callback so board tests can trigger a quiet refresh. */
+  realtimeChange: null as null | ((update: { resources: string[]; resync: boolean }) => void),
 }))
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ replace: vi.fn() }) }))
+vi.mock("@/hooks/use-realtime-records", () => ({
+  useRealtimeRecords: (options: { onChange?: (update: { resources: string[]; resync: boolean }) => void }) => {
+    state.realtimeChange = options.onChange ?? null
+  },
+}))
 // The board is the one dynamic component whose props matter here: it is answered by a stub that
 // renders its own card renderer, so the card's labels are read without dnd-kit.
 vi.mock("next/dynamic", () => ({
-  default: () => (props: { renderCard?: (row: Company) => React.ReactNode; columns?: { label: string }[]; data?: Company[] }) => {
+  default: () => (props: { renderCard?: (row: Company) => React.ReactNode; data?: Company[]
+    columns?: { id: string; label: string; count?: number; nextPage?: number | null }[]
+    renderFooter?: (items: Company[], column: { id: string; label: string }) => React.ReactNode
+    onDragEnd?: (result: { active: string; over: string | null; overColumn?: string }) => void }) => {
     if (!props.renderCard || !props.data?.length) return null
-    state.board = { columns: props.columns ?? [], card: props.renderCard(props.data[0]) }
-    return <div data-board>{props.renderCard(props.data[0])}</div>
+    state.board = { data: props.data, columns: props.columns ?? [], card: props.renderCard(props.data[0]), onDragEnd: props.onDragEnd }
+    return <div data-board>{props.renderCard(props.data[0])}
+      {props.columns?.map(column => <div key={column.id} data-footer={column.id}>
+        {props.renderFooter?.(props.data!.filter(row => String(row.lifecycle_stage) === column.id), column)}</div>)}</div>
   },
 }))
 vi.mock("@/hooks/use-auth", () => ({
   useAuth: () => ({ workspaceId: "workspace", userRole: "owner", user: { id: "user" }, loading: false }),
 }))
 vi.mock("@/hooks/use-permissions", () => ({ usePermissions: () => ({ canCreate: true, canEdit: true }) }))
+// Controls follow the server's evaluated matrix; "own" only covers the member's own companies.
+const grants = vi.hoisted(() => ({ edit: "all" as string }))
+vi.mock("@/hooks/use-effective-permissions", () => ({ useEffectivePermissions: () => ({
+  loaded: true,
+  memberId: "member-A",
+  error: null,
+  scopeOf: (resource: string, action: string) =>
+    resource !== "companies" ? "none" : action === "edit" ? grants.edit : "all",
+}) }))
 vi.mock("@/hooks/use-properties", () => ({
   useProperties: () => ({ properties: [] as PropertyFromDB[] }),
   propertiesToGroups: () => [],
@@ -68,6 +93,10 @@ vi.mock("@/hooks/use-lifecycle-stages", () => ({
     error: null, loading: false,
   }),
 }))
+vi.mock("@/services/table-preferences", () => ({ tablePreferencesService: {
+  get: async () => ({ object_type: "companies", settings: state.tablePreferences, version: null, updated_at: null }),
+  save: async (_type: string, settings: Record<string, unknown>) => ({ object_type: "companies", settings, version: "AAAAAAAAAAE=", updated_at: null }),
+} }))
 vi.mock("@/hooks/use-panel-cards", () => ({
   usePanelCards: () => ({ tableSettings: { pagination: 25 }, saveTableSettings: vi.fn() }),
 }))
@@ -75,9 +104,24 @@ vi.mock("@/services/personal-profile", () => ({
   personalProfileService: { get: async () => ({ language: state.language }) },
 }))
 vi.mock("@/services/auth", () => ({ authService: { listProfiles: async () => ({ data: state.owners }) } }))
+// The server board (C6) names its columns: an offered stage by its workspace name, "null" for
+// companies without a stage. The rows here have no stage, so they all sit in that column.
+function answerBoard() {
+  state.boardQuery.mockImplementation(async () => ({
+      columns: [
+        { stage_id: "lead", label: "Lead", color: "#111111", available: true, count: 0, items: [], next_page: null },
+        { stage_id: "null", label: "Unassigned", color: "#94A3B8", available: true, count: state.rows.length,
+          items: state.rows, next_page: null },
+      ],
+      meta: { page: 1, limit: 20, total: state.rows.length, counts: { all: 2, mine: 2, new_today: 2 } },
+      error: null,
+  }))
+}
 vi.mock("@/services/companies", () => ({
+  companyVersion: (company?: { version?: string } | null) => ({ ifMatch: company?.version ? `"${company.version}"` : undefined }),
   companiesService: {
     getAll: state.query,
+    board: (...args: unknown[]) => state.boardQuery(...args),
     update: state.update,
     // The catalog is the server's own statement of what can be filtered; the activity group has no
     // data source yet and is reported with the sentence the API sends.
@@ -104,8 +148,8 @@ vi.mock("@/components/crm/CrmPageLayout", () => ({
 }))
 // The tab chrome is localized by CrmTabs itself; here only the labels the page computes matter.
 vi.mock("@/components/crm/CrmTabs", () => ({
-  CrmTabs: ({ items }: { items: { id: string; label: string }[] }) =>
-    <nav>{items.map(item => <span key={item.id} data-tab={item.id}>{item.label}</span>)}</nav>,
+  CrmTabs: ({ items }: { items: { id: string; label: string; count?: number }[] }) =>
+    <nav>{items.map(item => <span key={item.id} data-tab={item.id} data-count={item.count}>{item.label}</span>)}</nav>,
 }))
 vi.mock("@/components/crm/CrmFilterBar", () => ({
   CrmFilterBar: (props: {
@@ -181,6 +225,8 @@ afterEach(async () => {
   state.applyLanguage = null
   state.table = null
   state.board = null
+  state.boardQuery.mockReset()
+  state.realtimeChange = null
   localStorage.clear()
 })
 
@@ -195,6 +241,7 @@ async function render(element: React.ReactNode) {
 
 /** Answers one page of rows with the aggregates and scope counts the summary bar reads. */
 function answer() {
+  answerBoard()
   state.query.mockImplementation(async () => ({
     data: state.rows, error: null,
     meta: {
@@ -457,6 +504,16 @@ it("localizes the board card and its unassigned column without touching the row 
   expect(card?.textContent).toContain('Software')
 })
 
+/**
+ * A refused save rejects with the sentence it reported (RefusedWrite), so the table keeps the typed
+ * value in the cell and shows that reason beside it.
+ */
+async function refusedEdit(message: string) {
+  await act(async () => {
+    await expect(state.table!.onUpdateCell(state.rows[0], 'name', 'Gamma')).rejects.toMatchObject({ name: 'RefusedWrite', message })
+  })
+}
+
 it("words a refused inline edit by its conflict code instead of a generic sentence", async () => {
   answer()
   state.update.mockResolvedValue({ data: null, error: {
@@ -464,12 +521,59 @@ it("words a refused inline edit by its conflict code instead of a generic senten
   } })
   await open('ar')
   await vi.waitFor(() => expect(state.table).not.toBeNull())
-  await act(async () => { await state.table!.onUpdateCell(state.rows[0], 'name', 'Gamma') })
+  await refusedEdit('عُدّل هذا السجل في مكان آخر. أعد تحميله ثم أعد المحاولة.')
 
   // The toast is the only report of a refused edit, so it must carry the conflict, in Arabic.
-  expect(vi.mocked(toast.error)).toHaveBeenCalledWith('عُدّل هذا السجل في مكان آخر. أعد تحميله ثم أعد المحاولة.')
+  // A conflict notice also carries the unsaved value and a Reload action; the sentence itself is checked here.
+  expect(vi.mocked(toast.error)).toHaveBeenCalledWith('عُدّل هذا السجل في مكان آخر. أعد تحميله ثم أعد المحاولة.', expect.objectContaining({
+    description: 'قيمتك غير المحفوظة: Gamma',
+  }))
   expect(vi.mocked(toast.error).mock.calls.flat())
     .not.toContain("The company changed. Reload it before saving.")
+  expect(toast.success).not.toHaveBeenCalled()
+})
+
+it("saves an inline edit with the edited row's own version as If-Match", async () => {
+  answer()
+  state.update.mockResolvedValue({ data: null, error: null })
+  await open('en')
+  await vi.waitFor(() => expect(state.table).not.toBeNull())
+  await act(async () => { await state.table!.onUpdateCell(state.rows[0], 'name', 'Gamma') })
+
+  // The version the user saw, never a newer one cached elsewhere: a change by someone else answers 412.
+  expect(state.update).toHaveBeenCalledWith("A", { name: "Gamma" }, expect.any(String), { ifMatch: '"AAAAAAAAB9A="' })
+})
+
+it("does not save a row the member may not edit under an own scope", async () => {
+  answer()
+  grants.edit = "own"
+  try {
+    await open('en')
+    await vi.waitFor(() => expect(state.table).not.toBeNull())
+    // Row A has no owner, so it is not the member's own company.
+    await refusedEdit("You don't have permission to edit companies")
+    expect(state.update).not.toHaveBeenCalled()
+    expect(toast.error).toHaveBeenCalledWith("You don't have permission to edit companies")
+  } finally {
+    grants.edit = "all"
+  }
+})
+
+it("keeps the conflicting draft on screen with a Reload action instead of retrying", async () => {
+  answer()
+  state.update.mockResolvedValue({ data: null, error: {
+    message: "The record changed. Reload it before saving.", status: 412, code: "version_conflict",
+  } })
+  await open('en')
+  await vi.waitFor(() => expect(state.table).not.toBeNull())
+  await refusedEdit('The record changed. Reload it before saving.')
+
+  expect(state.update).toHaveBeenCalledTimes(1)
+  const [message, options] = vi.mocked(toast.error).mock.calls.at(-1)! as [string, { description?: string; duration?: number; action?: { label: string } }]
+  expect(message).toBe("The record changed. Reload it before saving.")
+  expect(options.description).toBe("Your unsaved value: Gamma")
+  expect(options.duration).toBe(Infinity)
+  expect(options.action?.label).toBe("Reload")
   expect(toast.success).not.toHaveBeenCalled()
 })
 
@@ -480,7 +584,256 @@ it("keeps the server's own sentence on the English edit failure", async () => {
   } })
   await open('en')
   await vi.waitFor(() => expect(state.table).not.toBeNull())
-  await act(async () => { await state.table!.onUpdateCell(state.rows[0], 'name', 'Gamma') })
+  await refusedEdit('The company changed. Reload it before saving.')
 
-  expect(toast.error).toHaveBeenCalledWith("The company changed. Reload it before saving.")
+  expect(toast.error).toHaveBeenCalledWith("The company changed. Reload it before saving.", expect.objectContaining({ duration: Infinity }))
+})
+
+it("builds the board from the server's whole counts, loads more per column and keeps a retired stage closed to drops", async () => {
+  answer()
+  const lead = { ...state.rows[0], lifecycle_stage: "lead" } as Company
+  const old = { ...state.rows[1], lifecycle_stage: "old" } as Company
+  const more = { ...state.rows[0], id: "C", name: "Gamma", lifecycle_stage: "lead" } as Company
+  state.boardQuery.mockImplementation(async (query: { page?: number; stages?: string[] }) => ({
+    columns: query.page === 2
+      ? [{ stage_id: "lead", label: "Lead", color: "#111111", available: true, count: 45, items: [more], next_page: 3 }]
+      : [
+        { stage_id: "lead", label: "Lead", color: "#111111", available: true, count: 45, items: [lead], next_page: 2 },
+        { stage_id: "old", label: "Old", color: "#71717A", available: false, count: 1, items: [old], next_page: null },
+        { stage_id: "null", label: "Unassigned", color: "#94A3B8", available: true, count: 0, items: [], next_page: null },
+      ],
+    meta: { page: 1, limit: 20, total: 46, counts: { all: 46, mine: 46, new_today: 0 } },
+    error: null,
+  }))
+  state.update.mockResolvedValue({ data: { ...lead, lifecycle_stage: null }, error: null })
+  const { container } = await open('en')
+  await act(async () => (container.querySelector("[data-to-board]") as HTMLButtonElement).click())
+  await vi.waitFor(() => expect(state.board).not.toBeNull())
+
+  // One board read with a bounded page per column; no 500-row list read builds it.
+  expect(state.boardQuery.mock.calls[0][0]).toMatchObject({ itemsLimit: 20 })
+  expect(state.query.mock.calls.every(call => (call[0] as { limit?: number }).limit !== 500)).toBe(true)
+  const columns = state.board!.columns
+  expect(columns.find(column => column.id === "lead")).toMatchObject({ count: 45, nextPage: 2 })
+  expect(columns.find(column => column.id === "old")?.label).toBe("Old (no longer available)")
+
+  // The column shows the whole count and loads its next page only.
+  const footer = container.querySelector('[data-footer="lead"]')!
+  expect(footer.textContent).toContain("45")
+  await act(async () => (footer.querySelector("button") as HTMLButtonElement).click())
+  await vi.waitFor(() => expect(state.boardQuery).toHaveBeenCalledWith(expect.objectContaining({ page: 2, stages: ["lead"] })))
+  await vi.waitFor(() => expect(state.board!.columns.find(column => column.id === "lead")?.nextPage).toBe(3))
+
+  // A drop into a stage the workspace no longer offers is refused before any write.
+  await act(async () => state.board!.onDragEnd!({ active: "A", over: "old", overColumn: "old" }))
+  expect(state.update).not.toHaveBeenCalled()
+  expect(toast.error).toHaveBeenCalledWith("This stage is no longer available. Choose an active stage.")
+  // A drop into an offered column is the versioned write of that stage.
+  await act(async () => state.board!.onDragEnd!({ active: "A", over: "null", overColumn: "null" }))
+  expect(state.update).toHaveBeenCalledWith("A", { lifecycle_stage: null }, "workspace", { ifMatch: '"AAAAAAAAB9A="' })
+})
+
+function boardCompany(id: string, name: string, stage: string | null, version = "AAAAAAAAB9A="): Company {
+  return {
+    id, name, lifecycle_stage: stage,
+    created_at: "2026-10-30", updated_at: "2026-10-30", version,
+  } as unknown as Company
+}
+
+it("re-reads only the two moved columns at their loaded depth and leaves other columns untouched", async () => {
+  answer()
+  const lead1 = boardCompany("L1", "Lead One", "lead")
+  const lead2 = boardCompany("L2", "Lead Two", "lead")
+  const lead3 = boardCompany("L3", "Lead Three", "lead")
+  const lead4 = boardCompany("L4", "Lead Four", "lead")
+  const lead1Moved = boardCompany("L1", "Lead One", "customer", "AAAAAAAAB9B=")
+  const customer1 = boardCompany("C1", "Customer One", "customer")
+  const unassigned1 = boardCompany("U1", "Unassigned One", null)
+  const unassigned2 = boardCompany("U2", "Unassigned Two", null)
+  let moved = false
+
+  state.boardQuery.mockImplementation(async (query: { page?: number; stages?: string[]; itemsLimit: number }) => {
+    const page = query.page ?? 1
+    const all = [
+      {
+        stage_id: "lead", label: "Lead", color: "#111111", available: true,
+        count: moved ? 44 : 45,
+        items: page === 2 ? [lead3] : (moved ? [lead2, lead4] : [lead1, lead2]),
+        next_page: page === 2 ? 3 : 2,
+      },
+      {
+        stage_id: "customer", label: "Customer", color: "#222222", available: true,
+        count: moved ? 2 : 1,
+        items: moved ? [lead1Moved, customer1] : [customer1],
+        next_page: null,
+      },
+      {
+        stage_id: "null", label: "Unassigned", color: "#94A3B8", available: true,
+        count: 2,
+        items: [unassigned1, unassigned2],
+        next_page: null,
+      },
+    ]
+    return {
+      columns: query.stages ? all.filter(column => query.stages!.includes(column.stage_id)) : all,
+      meta: { page: 1, limit: 20, total: 48, counts: { all: 48, mine: 48, new_today: 0 } },
+      error: null,
+    }
+  })
+  state.update.mockImplementation(async () => {
+    moved = true
+    return { data: lead1Moved, error: null }
+  })
+
+  const { container } = await open('en')
+  await act(async () => (container.querySelector("[data-to-board]") as HTMLButtonElement).click())
+  await vi.waitFor(() => expect(state.board).not.toBeNull())
+
+  // Load a second page in "lead" before moving one of its cards to "customer".
+  await act(async () => (container.querySelector('[data-footer="lead"] button') as HTMLButtonElement).click())
+  await vi.waitFor(() => expect(state.board!.columns.find(column => column.id === "lead")?.nextPage).toBe(3))
+
+  const callsBeforeMove = state.boardQuery.mock.calls.length
+  await act(async () => state.board!.onDragEnd!({ active: "L1", over: "customer", overColumn: "customer" }))
+  // Wait for the server re-read (not just the optimistic move) to commit the updated version.
+  await vi.waitFor(() => expect(state.board!.data.find(row => row.id === "L1")?.version).toBe("AAAAAAAAB9B="))
+
+  const moveCalls = state.boardQuery.mock.calls
+    .slice(callsBeforeMove)
+    .map(call => call[0] as { page?: number; stages?: string[]; itemsLimit: number })
+  expect(moveCalls).toHaveLength(2)
+  expect(moveCalls[0]).toMatchObject({ page: 1, stages: ["lead", "customer"], itemsLimit: 20 })
+  expect(moveCalls[1]).toMatchObject({ page: 2, stages: ["lead"], itemsLimit: 20 })
+  expect(moveCalls.every(call => Array.isArray(call.stages) && !call.stages.includes("null"))).toBe(true)
+
+  // Both moved columns reflect the server's answer at their prior loaded depth; the third column stays untouched.
+  expect(state.board!.columns.find(column => column.id === "lead")).toMatchObject({ count: 44, nextPage: 3 })
+  expect(state.board!.columns.find(column => column.id === "customer")).toMatchObject({ count: 2, nextPage: null })
+  expect(state.board!.data.filter(row => row.lifecycle_stage === "lead").map(row => row.id)).toEqual(["L2", "L4", "L3"])
+  expect(state.board!.data.filter(row => row.lifecycle_stage === "customer").map(row => row.id)).toEqual(["L1", "C1"])
+  expect(state.board!.data.find(row => row.id === "L1")?.version).toBe("AAAAAAAAB9B=")
+  expect(state.board!.data.filter(row => row.lifecycle_stage === null).map(row => row.id)).toEqual(["U1", "U2"])
+})
+
+it("keeps loaded cards per column across a quiet refresh and loads the next page without duplicates", async () => {
+  answer()
+  let leadOneName = "Lead One"
+  let totalAll = 46
+  const lead2 = boardCompany("L2", "Lead Two", "lead")
+  const lead3 = boardCompany("L3", "Lead Three", "lead")
+  const unassigned1 = boardCompany("U1", "Unassigned One", null)
+
+  state.boardQuery.mockImplementation(async (query: { page?: number; stages?: string[]; itemsLimit: number }) => {
+    const page = query.page ?? 1
+    const leadItems = page === 1 ? [boardCompany("L1", leadOneName, "lead")] : page === 2 ? [lead2] : [lead3]
+    const leadNext = page === 1 ? 2 : page === 2 ? 3 : null
+    const all = [
+      { stage_id: "lead", label: "Lead", color: "#111111", available: true, count: 45, items: leadItems, next_page: leadNext },
+      { stage_id: "null", label: "Unassigned", color: "#94A3B8", available: true, count: 1, items: [unassigned1], next_page: null },
+    ]
+    return {
+      columns: query.stages ? all.filter(column => query.stages!.includes(column.stage_id)) : all,
+      meta: { page: 1, limit: 20, total: totalAll, counts: { all: totalAll, mine: totalAll, new_today: 0 } },
+      error: null,
+    }
+  })
+
+  const { container } = await open('en')
+  await act(async () => (container.querySelector("[data-to-board]") as HTMLButtonElement).click())
+  await vi.waitFor(() => expect(state.board).not.toBeNull())
+
+  // Load page 2 on "lead", then trigger a realtime quiet refresh.
+  await act(async () => (container.querySelector('[data-footer="lead"] button') as HTMLButtonElement).click())
+  await vi.waitFor(() => expect(state.board!.columns.find(column => column.id === "lead")?.nextPage).toBe(3))
+
+  leadOneName = "Lead One Updated"
+  totalAll = 48
+  const callsBeforeRefresh = state.boardQuery.mock.calls.length
+  await act(async () => { state.realtimeChange!({ resources: ["companies"], resync: false }) })
+  await vi.waitFor(() => expect(state.board!.data.find(row => row.id === "L1")?.name).toBe("Lead One Updated"))
+
+  const refreshCalls = state.boardQuery.mock.calls
+    .slice(callsBeforeRefresh)
+    .map(call => call[0] as { page?: number; stages?: string[]; itemsLimit: number })
+  expect(refreshCalls).toHaveLength(2)
+  expect(refreshCalls[0].stages).toBeUndefined()
+  expect(refreshCalls[1]).toMatchObject({ page: 2, stages: ["lead"], itemsLimit: 20 })
+  expect(state.board!.data.filter(row => row.lifecycle_stage === "lead").map(row => row.id)).toEqual(["L1", "L2"])
+  expect(state.board!.columns.find(column => column.id === "lead")?.nextPage).toBe(3)
+  expect(container.querySelector('[data-tab="all"]')?.getAttribute("data-count")).toBe("48")
+
+  // Show more continues from page 3 with no duplicates or skipped cards.
+  await act(async () => (container.querySelector('[data-footer="lead"] button') as HTMLButtonElement).click())
+  await vi.waitFor(() => expect(state.board!.columns.find(column => column.id === "lead")?.nextPage).toBeNull())
+  expect(state.boardQuery.mock.calls.at(-1)?.[0]).toMatchObject({ page: 3, stages: ["lead"], itemsLimit: 20 })
+  expect(state.board!.data.filter(row => row.lifecycle_stage === "lead").map(row => row.id)).toEqual(["L1", "L2", "L3"])
+})
+
+it("re-reads columns with more than 100 loaded cards in capped pages and resets on query changes", async () => {
+  answer()
+  const leadItems = Array.from({ length: 130 }, (_, index) => boardCompany(`L${index + 1}`, `Lead ${index + 1}`, "lead"))
+  const unassigned1 = boardCompany("U1", "Unassigned One", null)
+
+  state.boardQuery.mockImplementation(async (query: { page?: number; stages?: string[]; itemsLimit: number }) => {
+    const page = query.page ?? 1
+    const start = (page - 1) * query.itemsLimit
+    const end = start + query.itemsLimit
+    const all = [
+      {
+        stage_id: "lead", label: "Lead", color: "#111111", available: true,
+        count: leadItems.length,
+        items: leadItems.slice(start, end),
+        next_page: end < leadItems.length ? page + 1 : null,
+      },
+      {
+        stage_id: "null", label: "Unassigned", color: "#94A3B8", available: true,
+        count: 1,
+        items: page === 1 ? [unassigned1] : [],
+        next_page: null,
+      },
+    ]
+    return {
+      columns: query.stages ? all.filter(column => query.stages!.includes(column.stage_id)) : all,
+      meta: { page: 1, limit: query.itemsLimit, total: leadItems.length + 1, counts: { all: 131, mine: 131, new_today: 0 } },
+      error: null,
+    }
+  })
+
+  const { container } = await open('en')
+  await act(async () => (container.querySelector("[data-to-board]") as HTMLButtonElement).click())
+  await vi.waitFor(() => expect(state.board).not.toBeNull())
+
+  // Load 6 pages (120 cards > 100 cap).
+  for (let expectedNext = 3; expectedNext <= 7; expectedNext++) {
+    await act(async () => (container.querySelector('[data-footer="lead"] button') as HTMLButtonElement).click())
+    await vi.waitFor(() => expect(state.board!.columns.find(column => column.id === "lead")?.nextPage).toBe(expectedNext))
+  }
+  expect(state.board!.data.filter(row => row.lifecycle_stage === "lead")).toHaveLength(120)
+
+  // Quiet refresh re-reads all 120 cards across even pages with itemsLimit <= 100.
+  leadItems[0] = boardCompany("L1", "Lead 1 Refreshed", "lead")
+  const callsBeforeRefresh = state.boardQuery.mock.calls.length
+  await act(async () => { state.realtimeChange!({ resources: ["companies"], resync: false }) })
+  await vi.waitFor(() => expect(state.board!.data.find(row => row.id === "L1")?.name).toBe("Lead 1 Refreshed"))
+
+  const refreshCalls = state.boardQuery.mock.calls
+    .slice(callsBeforeRefresh)
+    .map(call => call[0] as { page?: number; stages?: string[]; itemsLimit: number })
+  expect(refreshCalls.every(call => call.itemsLimit <= 100)).toBe(true)
+  expect(refreshCalls.map(call => call.page ?? 1)).toEqual([1, 2, 3, 4, 5, 6])
+  expect(state.board!.data.filter(row => row.lifecycle_stage === "lead")).toHaveLength(120)
+  expect(state.board!.columns.find(column => column.id === "lead")?.nextPage).toBe(7)
+
+  // Show more after the >100 refresh fetches page 7 (cards 121..130) cleanly.
+  await act(async () => (container.querySelector('[data-footer="lead"] button') as HTMLButtonElement).click())
+  await vi.waitFor(() => expect(state.board!.columns.find(column => column.id === "lead")?.nextPage).toBeNull())
+  expect(state.board!.data.filter(row => row.lifecycle_stage === "lead")).toHaveLength(130)
+
+  // Changing the query resets every column back to page 1.
+  const callsBeforeFilter = state.boardQuery.mock.calls.length
+  const dateChip = state.filterBar!.filters.find(filter => filter.id === "createDate")!
+  await act(async () => dateChip.onChange("this_week"))
+  await vi.waitFor(() => expect(state.board!.columns.find(column => column.id === "lead")?.nextPage).toBe(2))
+  expect(state.boardQuery.mock.calls.slice(callsBeforeFilter)).toHaveLength(1)
+  expect(state.board!.data.filter(row => row.lifecycle_stage === "lead")).toHaveLength(20)
 })

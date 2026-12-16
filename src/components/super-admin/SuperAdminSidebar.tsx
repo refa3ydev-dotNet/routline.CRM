@@ -73,6 +73,8 @@ interface SuperAdminSidebarProps {
   dir: SuperAdminDir
   mobileOpen: boolean
   onMobileOpenChange: (open: boolean) => void
+  /** Element that opened the mobile Sheet; it gets focus back when the Sheet closes. */
+  mobileReturnFocusRef?: React.RefObject<HTMLElement | null>
 }
 
 export function SuperAdminSidebar({
@@ -80,6 +82,7 @@ export function SuperAdminSidebar({
   dir,
   mobileOpen,
   onMobileOpenChange,
+  mobileReturnFocusRef,
 }: SuperAdminSidebarProps) {
   const pathname = usePathname()
   const [searchQuery, setSearchQuery] = useState("")
@@ -221,6 +224,12 @@ export function SuperAdminSidebar({
               event.preventDefault()
               setSearchQuery("")
             }
+          }}
+          onCloseAutoFocus={(event) => {
+            const trigger = mobileReturnFocusRef?.current
+            if (!trigger) return
+            event.preventDefault()
+            trigger.focus()
           }}
         >
           <VisuallyHidden>

@@ -409,6 +409,7 @@ export default function ViewEditTenantPage() {
                   control={control}
                   render={({ field }) => (
                     <DatePicker
+                      dir={dir}
                       value={field.value}
                       onChange={field.onChange}
                       className={cn(inputClass, errors.trialEndDate && "border-destructive")}

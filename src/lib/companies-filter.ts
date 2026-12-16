@@ -253,3 +253,62 @@ export function buildCompanyFilter(
     applied: [...new Set(applied)],
   }
 }
+
+/** The first UI id that means `field` in `map`. */
+const idFor = (map: Record<string, string>, field: string): string | undefined =>
+  Object.entries(map).find(([, mapped]) => mapped === field)?.[0]
+
+const PRESET_IDS: Record<string, string> = Object.fromEntries(
+  Object.entries(DATE_PRESETS).map(([id, preset]) => [preset, id]))
+
+/**
+ * The sidebar state a filter document came from: the inverse of `buildCompanyFilter`, used to reopen
+ * a saved view (C5). It answers `null` when the document holds anything that builder never writes,
+ * so a view saved elsewhere is reported as not shown rather than half-applied.
+ */
+export function companyFilterState(document: CompanyFilterGroup | null):
+  Pick<GenericCrmFilters, "properties" | "numbers" | "dateRanges" | "advancedFilters"> | null {
+  const state: Pick<GenericCrmFilters, "properties" | "numbers" | "dateRanges" | "advancedFilters"> =
+    { properties: {}, numbers: {}, dateRanges: {}, advancedFilters: [] }
+  if (!document) return state
+  if (document.op !== "and" || !Array.isArray(document.rules)) return null
+  for (const node of document.rules) {
+    if ("op" in node) {
+      // Yes and No together: an OR of the two emptiness checks on one check field.
+      const fields = new Set(node.rules.map(rule => ("field" in rule ? rule.field : "")))
+      const operators = node.rules.map(rule => ("operator" in rule ? rule.operator : "")).sort().join(",")
+      const id = fields.size === 1 ? idFor(CHECK_FIELDS, [...fields][0]) : undefined
+      if (node.op !== "or" || !id || operators !== "is_empty,is_not_empty") return null
+      state.properties[id] = ["Yes", "No"]
+      continue
+    }
+    const { field, operator, value, values } = node
+    const text = idFor(TEXT_FIELDS, field), check = idFor(CHECK_FIELDS, field)
+    const numeric = idFor(NUMBER_FIELDS, field), date = idFor(DATE_FIELDS, field)
+    if (check && (operator === "is_not_empty" || operator === "is_empty")) {
+      state.properties[check] = [operator === "is_not_empty" ? "Yes" : "No"]
+    } else if (text && operator === "contains" && typeof value === "string") {
+      state.properties[text] = [value]
+    } else if (numeric && operator === "between" && Array.isArray(values) && values.length === 2) {
+      state.numbers[numeric] = { min: String(values[0]), max: String(values[1]) }
+    } else if (numeric && operator === "greater_or_equal" && value !== undefined && value !== null) {
+      state.numbers[numeric] = { min: String(value), max: "" }
+    } else if (numeric && operator === "less_or_equal" && value !== undefined && value !== null) {
+      state.numbers[numeric] = { min: "", max: String(value) }
+    } else if (date && operator === "relative" && typeof value === "string" && PRESET_IDS[value]) {
+      state.dateRanges[date] = PRESET_IDS[value] as GenericCrmFilters["dateRanges"][string]
+    } else if (operator === "is_not_empty") {
+      // A custom "is known" condition the sidebar added for a field without its own control.
+      const id = companyFilterIdFor(field)
+      if (!id) return null
+      state.advancedFilters.push({ id: `view-${state.advancedFilters.length}`, property: id, operator: "is_known", value: "" })
+    } else {
+      return null
+    }
+  }
+  return state
+}
+
+function companyFilterIdFor(field: string): string | undefined {
+  return idFor(TEXT_FIELDS, field) ?? idFor(NUMBER_FIELDS, field) ?? idFor(DATE_FIELDS, field) ?? idFor(PARAMETER_FIELDS, field)
+}

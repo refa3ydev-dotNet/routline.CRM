@@ -48,6 +48,11 @@ interface RecordDetailRailProps<T extends object> extends CrmDisplayProps {
   onLayoutRetry?: () => void
   /** Reports unsaved record edits so the layout hook can defer an incoming update. */
   onEditingChange?: (dirty: boolean) => void
+  /**
+   * The record's `onUpdate` throws a reason when a save is refused: keep the typed value in the field
+   * with that reason instead of returning to the stored value.
+   */
+  keepDraftOnError?: boolean
 }
 
 /** Deals save `pipeline`; the rail renders it as the Details block. Both ids stay valid on disk. */
@@ -77,6 +82,7 @@ export function RecordDetailRail<T extends object>({
   layoutRegions,
   onLayoutRetry,
   onEditingChange,
+  keepDraftOnError,
   language,
   dir,
 }: RecordDetailRailProps<T>) {
@@ -206,6 +212,7 @@ export function RecordDetailRail<T extends object>({
                     ownerName={ownerName}
                     ownerOptions={ownerOptions}
                     onUpdate={onUpdate}
+                    keepDraftOnError={keepDraftOnError}
                     language={language}
                     dir={dir}
                   />
@@ -245,6 +252,7 @@ export function RecordDetailRail<T extends object>({
                     ownerName={ownerName}
                     ownerOptions={ownerOptions}
                     onUpdate={onUpdate}
+                    keepDraftOnError={keepDraftOnError}
                     language={language}
                     dir={dir}
                   />

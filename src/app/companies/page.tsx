@@ -8,10 +8,8 @@ import { ChevronDown, RotateCcw, Copy, Building2, History, AlertTriangle } from 
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { cn } from "@/lib/utils"
-import { exportToCSV } from "@/lib/utils"
 import { useRouter } from "next/navigation"
 import { useAuth } from "@/hooks/use-auth"
-import { logAudit } from "@/lib/audit"
 import { CrmDateCell } from "@/components/crm/CrmDateCell"
 import {
   DropdownMenu,
@@ -32,7 +30,8 @@ const CrmBoardView = dynamic(
 
 const DEFAULT_PAGE_SIZE = 25
 /** The board still renders one wide page until its per-column paging exists (C6). */
-const BOARD_LIMIT = 500
+// Cards per board column; each column loads more on request, its count is always the whole stage (C6).
+const BOARD_ITEMS_PER_STAGE = 20
 /** Column ids the list endpoint can actually sort by; anything else must not offer a sort. */
 const SORTABLE_COLUMNS: Record<string, string> = {
   name: "name",
@@ -53,11 +52,16 @@ import { useCrmFilters } from "@/hooks/use-crm-filters"
 import { SummaryStatsBar, type SummaryStat } from "@/components/crm/SummaryStatsBar"
 import { COMPANY_MORE_FILTERS } from "@/lib/filter-data"
 import { buildCompanyFilter, companyFilterCapability, type CompanyFilterMetadata, type CompanySummaryKey } from "@/lib/companies-filter"
-import { DateRangeFilter } from "@/hooks/use-crm-filters"
+import { DateRangeFilter, type GenericCrmFilters } from "@/hooks/use-crm-filters"
 import { propertiesToGroups, propertiesToColumnDefs } from "@/lib/crm-properties"
 import { useProperties } from "@/hooks/use-properties"
 import { useBulkSelection } from "@/hooks/use-bulk-selection"
-import { usePanelCards } from "@/hooks/use-panel-cards"
+import { useTablePreferences } from "@/hooks/use-table-preferences"
+import type { TableSettings } from "@/components/crm/TableSettingsDialog"
+import { useRealtimeRecords } from "@/hooks/use-realtime-records"
+import { useEffectivePermissions } from "@/hooks/use-effective-permissions"
+import type { RealtimeStatus } from "@/lib/realtime-client"
+import { isMockMode } from "@/lib/api-mode"
 import { BulkActionToolbar } from "@/components/crm/BulkActionToolbar"
 import type { BulkEditField } from "@/components/crm/BulkEditSheet"
 const BulkEditSheet = dynamic(
@@ -70,7 +74,10 @@ const TaskEditorSheet = dynamic(
   { ssr: false }
 )
 
-import { companiesService } from "@/services/companies"
+import { companiesService, companyVersion, type CompanyBoardColumn, type CompanyBoardQuery } from "@/services/companies"
+import type { BoardColumn } from "@/components/crm/CrmBoardView"
+import { RefusedWrite, reportCompanyWriteError } from "./company-write-error"
+import { CompanyConflictCompareHost, canCompareCompany, companyFieldCaption, openCompanyCompare } from "./company-conflict-compare"
 import type { CompanyBaseView, CompanyListMeta } from "@/services/companies"
 import { authService } from "@/services/auth"
 
@@ -84,8 +91,19 @@ import { CrmTableSkeleton } from "@/components/shared/LoadingSkeleton"
 import { EmptyState } from "@/components/shared/EmptyState"
 // import { SlideOver } from "@/components/crm/SlideOver"
 import { toast } from "sonner"
+import { SavedViewDialog } from "../contacts/SavedViewDialog"
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
+import type { SavedView } from "@/services/saved-views"
+import { isSystemCompanyView, useSavedCompanyViews } from "@/hooks/use-saved-company-views"
+import {
+  COMPANY_SYSTEM_TABS,
+  decodeCompanyDefinition,
+  encodeCompanyDefinition,
+  type CompanyViewBase,
+  type SavedCompanyDefinition,
+} from "@/lib/saved-company-view"
 import { useDebounce } from "@/hooks/use-debounce"
-import { usePermissions } from "@/hooks/use-permissions"
+import { useCompanyPermissions } from "@/hooks/use-company-permissions"
 const CreateCompanySheet = dynamic(
   () => import("./create-company-sheet").then(mod => ({ default: mod.CreateCompanySheet })),
   { ssr: false }
@@ -99,6 +117,99 @@ const PropertyHistoryPanel = dynamic(
   () => import("@/components/crm/PropertyHistoryPanel").then(mod => ({ default: mod.PropertyHistoryPanel })),
   { ssr: false }
 )
+
+type BoardPagesResult =
+  | { status: "stale" }
+  | { status: "error"; error: ServiceError }
+  | { status: "ok"; columns: CompanyBoardColumn[]; meta: CompanyListMeta; loadedPages: Map<string, number> }
+
+/** Appends newly fetched cards without repeating any company already in the column. */
+function appendUniqueCompanies(existing: Company[], incoming: Company[]): Company[] {
+  if (incoming.length === 0) return existing
+  const seen = new Set(existing.map(item => item.id))
+  const next = [...existing]
+  for (const item of incoming) {
+    if (seen.has(item.id)) continue
+    seen.add(item.id)
+    next.push(item)
+  }
+  return next
+}
+
+/**
+ * Reads page 1 of the requested board columns, then fetches pages 2..N for any column that had
+ * loaded more than one page before. Every request uses `query.itemsLimit` (<= 100), so columns
+ * with > 100 loaded cards re-read across even pages and keep the server's `next_page`.
+ */
+async function fetchBoardPages(
+  query: CompanyBoardQuery,
+  options: {
+    stages?: string[]
+    pagesByStage?: ReadonlyMap<string, number>
+    isStale: () => boolean
+  }
+): Promise<BoardPagesResult> {
+  const { stages, pagesByStage, isStale } = options
+  const allowed = stages ? new Set(stages) : null
+  const firstQuery: CompanyBoardQuery = stages ? { ...query, page: 1, stages } : query
+  const first = await companiesService.board(firstQuery)
+  if (isStale()) return { status: "stale" }
+  if (first.error) return { status: "error", error: first.error }
+
+  const initialColumns = allowed
+    ? first.columns.filter(column => allowed.has(column.stage_id))
+    : first.columns
+  const order = initialColumns.map(column => column.stage_id)
+  const byStage = new Map<string, CompanyBoardColumn>(
+    initialColumns.map(column => [column.stage_id, column])
+  )
+  const loadedPages = new Map<string, number>(order.map(stageId => [stageId, 1]))
+
+  let maxTargetPages = 1
+  if (pagesByStage) {
+    for (const stageId of order) {
+      const target = pagesByStage.get(stageId) ?? 1
+      if (target > maxTargetPages) maxTargetPages = target
+    }
+  }
+
+  for (let nextPage = 2; nextPage <= maxTargetPages; nextPage++) {
+    const pending = order.filter(stageId => {
+      const target = pagesByStage?.get(stageId) ?? 1
+      const current = byStage.get(stageId)
+      return target >= nextPage && current?.next_page === nextPage
+    })
+    if (pending.length === 0) break
+
+    const pageResult = await companiesService.board({ ...query, page: nextPage, stages: pending })
+    if (isStale()) return { status: "stale" }
+    if (pageResult.error) return { status: "error", error: pageResult.error }
+
+    const pendingSet = new Set(pending)
+    for (const incoming of pageResult.columns) {
+      if (!pendingSet.has(incoming.stage_id)) continue
+      const current = byStage.get(incoming.stage_id)
+      if (!current) continue
+      byStage.set(incoming.stage_id, {
+        ...current,
+        count: incoming.count,
+        next_page: incoming.next_page,
+        items: appendUniqueCompanies(current.items, incoming.items),
+      })
+      loadedPages.set(incoming.stage_id, nextPage)
+    }
+  }
+
+  return {
+    status: "ok",
+    columns: order.flatMap(stageId => {
+      const column = byStage.get(stageId)
+      return column ? [column] : []
+    }),
+    meta: first.meta,
+    loadedPages,
+  }
+}
 
 export default function CompaniesPage() {
   // The shell keeps `<main dir="ltr">`, so this page declares its own root and passes the same
@@ -124,6 +235,12 @@ export default function CompaniesPage() {
   const [sorting, setSorting] = React.useState<SortingState>([{ id: "createDate", desc: true }])
   /** Only the newest request may write the list; an older response is dropped. */
   const requestRef = React.useRef(0)
+  /** A re-read asked for by a realtime notice keeps the rows on screen instead of a skeleton. */
+  const quietRefresh = React.useRef(false)
+  const [realtimeStatus, setRealtimeStatus] = React.useState<RealtimeStatus>("connecting")
+  /** A notice arrived while the list could not be replaced; it is applied once that ends. */
+  const [realtimePending, setRealtimePending] = React.useState(false)
+  const [inlineEditing, setInlineEditing] = React.useState(false)
 
   // The bar describes the whole server result, not one page: the aggregates arrive with the list as
   // SQL counts over the same view and filters, and a chip narrows the query instead of the rows that
@@ -146,10 +263,25 @@ export default function CompaniesPage() {
   const handleRowClick = React.useCallback((company: any) => setSelectedCompany(company), [])
 
   const router = useRouter()
-  const { workspaceId, userRole, user, loading: authLoading } = useAuth()
-  const { canCreate, canEdit } = usePermissions()
+  const { workspaceId, userRole, loading: authLoading } = useAuth()
+  // Exporting is its own grant on top of reading; the server decides, this only hides the entry points.
+  const permissions = useEffectivePermissions()
+  const canExport = !isMockMode && permissions.loaded &&
+    permissions.scopeOf("companies", "view") !== "none" && permissions.scopeOf("exports", "use") !== "none"
+  // From the server's evaluated matrix (scope per action), not the role; the server still decides each write.
+  const { canCreate, canEditRow } = useCompanyPermissions()
   const { properties } = useProperties("company")
-  const { tableSettings, saveTableSettings } = usePanelCards("companies")
+  // C5: the member's own table settings for this list, on the server (not a browser-wide key).
+  const tablePrefs = useTablePreferences("companies", workspaceId)
+  const tableSettings = React.useMemo<TableSettings>(() => ({
+    pagination: tablePrefs.settings.pagination ?? 25,
+    rowHeight: tablePrefs.settings.row_height ?? "default",
+    zebraStriping: tablePrefs.settings.zebra_striping ?? true,
+  }), [tablePrefs.settings])
+  const saveTablePreference = tablePrefs.save
+  const saveTableSettings = React.useCallback(async (next: TableSettings) => {
+    await saveTablePreference({ pagination: next.pagination, row_height: next.rowHeight, zebra_striping: next.zebraStriping })
+  }, [saveTablePreference])
 
   React.useEffect(() => {
     if (!authLoading && !workspaceId) {
@@ -160,7 +292,26 @@ export default function CompaniesPage() {
   // the filters, and the inline stage picker keep working without settings.objects:view.
   const { stages: lifecycleStages, error: lifecycleError, loading: lifecycleLoading } = useLifecycleStages("company")
 
-  const boardColumns = React.useMemo(() => {
+  // The server board (C6): columns, whole counts and the loaded cards of the current query.
+  const [boardData, setBoardData] = React.useState<CompanyBoardColumn[] | null>(null)
+  const boardQueryRef = React.useRef<CompanyBoardQuery | null>(null)
+  /** Identifies the board query currently loaded; any query change resets columns to page 1. */
+  const boardQueryKeyRef = React.useRef<string | null>(null)
+  /** Loaded pages per stage (of size BOARD_ITEMS_PER_STAGE) so moves and quiet refreshes keep them. */
+  const boardPagesRef = React.useRef(new Map<string, number>())
+  /** Per-stage sequence so overlapping column re-reads or load-more responses never overwrite a newer one. */
+  const stageSeqRef = React.useRef(0)
+  const stageRevisionRef = React.useRef(new Map<string, number>())
+  const loadingMoreStages = React.useRef(new Set<string>())
+  const boardColumns = React.useMemo<BoardColumn[]>(() => {
+    if (boardData) return boardData.map(column => ({
+      id: column.stage_id,
+      label: column.stage_id === "null" ? text("Unassigned")
+        : column.available ? column.label : text("{stage} (no longer available)", { stage: column.label }),
+      color: column.color,
+      count: column.count,
+      nextPage: column.next_page,
+    }))
     return [
       ...lifecycleStages.map(s => ({
         id: s.id,
@@ -169,11 +320,19 @@ export default function CompaniesPage() {
       })),
       { id: "null", label: text("Unassigned"), color: "var(--stage-slate-light)" }
     ]
-  }, [lifecycleStages, text])
+  }, [boardData, lifecycleStages, text])
 
   const [activeTab, setActiveTab] = React.useState("all")
   const [tabColors, setTabColors] = React.useState<Record<string, string>>({})
   const [tabLabels, setTabLabels] = React.useState<Record<string, string>>({})
+  // C5: a saved view carries its own starting tab, color and frozen columns; a system tab's id
+  // decides the base view by itself.
+  const [viewBase, setViewBase] = React.useState<CompanyViewBase>("all")
+  const [viewColor, setViewColor] = React.useState<string | null>(null)
+  /** The opened view holds conditions the sidebar cannot show; it is never saved back as-is. */
+  const [viewRestoreGap, setViewRestoreGap] = React.useState(false)
+  const [viewDialog, setViewDialog] = React.useState<{ view?: SavedView<SavedCompanyDefinition> } | null>(null)
+  const [deleteView, setDeleteView] = React.useState<SavedView<SavedCompanyDefinition> | null>(null)
   
   // Use generic CRM filters
   const {
@@ -192,6 +351,7 @@ export default function CompaniesPage() {
     clearAll,
     removeAdvancedFilter,
     addAdvancedFilter,
+    replaceFilters,
   } = useCrmFilters(
     ["owner", "createDate", "lastActivityDate", "lifecycle_stage"], 
     "companies-pinned-filters",
@@ -199,7 +359,6 @@ export default function CompaniesPage() {
   )
   const debouncedSearch = useDebounce(filters.search, 300)
 
-  const [openTabIds, setOpenTabIds] = React.useState(["all", "my", "new-today"])
   const [isCreateSheetOpen, setIsCreateSheetOpen] = React.useState(false)
   const [selectedCompany, setSelectedCompany] = React.useState<Company | null>(null)
   const [refreshKey, setRefreshKey] = React.useState(0)
@@ -213,8 +372,7 @@ export default function CompaniesPage() {
   const [columnVersion, setColumnVersion] = React.useState(0)
 
   // One server query per list render: base view, simple filters, search, sort and page.
-  const baseView: CompanyBaseView =
-    activeTab === "my" ? "mine" : activeTab === "new-today" ? "new_today" : "all"
+  const baseView: CompanyBaseView = isSystemCompanyView(activeTab) ? COMPANY_SYSTEM_TABS[activeTab] : viewBase
   const ownerFilterIds = filters.properties["owner"] ?? NO_IDS
   const stageFilterIds = filters.properties["lifecycle_stage"] ?? NO_IDS
 
@@ -244,7 +402,7 @@ export default function CompaniesPage() {
   // Rows per page is a table preference, so the footer and the settings dialog share one value.
   const pageSize = typeof tableSettings?.pagination === "number" ? tableSettings.pagination : DEFAULT_PAGE_SIZE
   const isBoard = viewMode === "board"
-  const requestLimit = isBoard ? BOARD_LIMIT : pageSize
+  const requestLimit = isBoard ? BOARD_ITEMS_PER_STAGE : pageSize
 
   const queryKey = [
     activeTab, debouncedSearch, ownerFilterIds.join(","), stageFilterIds.join(","),
@@ -271,18 +429,13 @@ export default function CompaniesPage() {
     "select", "name", "industry", "size", "owner", "phone", "lifecycle_stage", "createDate"
   ]
 
-  const [visibleColumnIds, setVisibleColumnIds] = React.useState<string[]>(() => {
-    if (typeof window !== 'undefined') {
-      const saved = localStorage.getItem('crm_company_visible_columns')
-      if (saved) {
-        try {
-          const parsed: string[] = JSON.parse(saved)
-          return [...new Set(parsed)]
-        } catch { return DEFAULT_COMPANY_COLUMNS }
-      }
-    }
-    return DEFAULT_COMPANY_COLUMNS
-  })
+  // A saved view carries its own columns and frozen count; the system tabs use the member's table
+  // preference, and the defaults until one is saved. Old browser keys are not read or migrated.
+  const [viewColumns, setViewColumns] = React.useState<string[] | null>(null)
+  const [viewFrozen, setViewFrozen] = React.useState<number | null>(null)
+  const visibleColumnIds = viewColumns ?? tablePrefs.settings.columns ?? DEFAULT_COMPANY_COLUMNS
+  const frozenCount = viewFrozen ?? tablePrefs.settings.frozen_columns ?? 0
+  const hiddenTabs = tablePrefs.settings.hidden_tabs ?? []
 
   const exportColumns = React.useMemo<ExportColumn[]>(() => {
     const labels: Record<string, string> = {
@@ -297,12 +450,40 @@ export default function CompaniesPage() {
     }))
   }, [visibleColumnIds, text])
 
-  const [frozenCount, setFrozenCount] = React.useState(() => {
-    if (typeof window !== 'undefined') {
-      const saved = localStorage.getItem('crm_company_frozen_columns')
-      return saved ? parseInt(saved) : 0
-    }
-    return 0
+
+  // C5: the query on screen as a saved-view definition (the filter document the list sends, so the
+  // server checks it with the list's own engine), and the way back from a stored one.
+  const viewDefinition = React.useMemo<SavedCompanyDefinition>(() => encodeCompanyDefinition({
+    filters, baseView, viewMode, document: filterBuild.document, summary: summaryFilter,
+    sortBy, sortDir, columns: visibleColumnIds, frozen: frozenCount, color: viewColor,
+  }), [filters, baseView, viewMode, filterBuild.document, summaryFilter, sortBy, sortDir, visibleColumnIds, frozenCount, viewColor])
+
+  const applySavedView = React.useCallback(
+    (id: string, next: SavedCompanyDefinition, cachedFilters?: GenericCrmFilters) => {
+      const decoded = decodeCompanyDefinition(next)
+      setViewBase(next.base_view)
+      setViewMode(next.view_mode)
+      replaceFilters(cachedFilters ?? decoded.filters, id)
+      setSummaryFilter(decoded.summary)
+      setSorting(decoded.sorting)
+      // A system tab shows the member's own columns again; a saved view shows its own.
+      setViewColumns(isSystemCompanyView(id) ? null : next.columns)
+      setViewFrozen(isSystemCompanyView(id) ? null : next.frozen_columns)
+      setViewColor(next.color)
+      setViewRestoreGap(!cachedFilters && decoded.unsupported)
+      setColumnVersion(v => v + 1)
+    },
+    [replaceFilters]
+  )
+
+  const savedViews = useSavedCompanyViews({
+    workspaceId,
+    activeId: activeTab,
+    definition: viewDefinition,
+    apply: applySavedView,
+    select: setActiveTab,
+    draftFilters: filters,
+    unsupported: viewRestoreGap,
   })
 
   const loadOwners = React.useCallback(async () => {
@@ -400,12 +581,16 @@ export default function CompaniesPage() {
       ...updatedColumns.filter(c => c.visible).map(c => c.id)
     ]
     const uniqueIds = [...new Set(newVisibleIds)]
-    setVisibleColumnIds(uniqueIds)
-    setFrozenCount(newFrozenCount)
     setColumnVersion(v => v + 1)
-    localStorage.setItem('crm_company_visible_columns', JSON.stringify(uniqueIds))
-    localStorage.setItem('crm_company_frozen_columns', newFrozenCount.toString())
-    toast.success(text("Columns updated successfully"))
+    if (!isSystemCompanyView(activeTab)) {
+      // Part of the open view's draft: Save changes stores it with the view.
+      setViewColumns(uniqueIds)
+      setViewFrozen(newFrozenCount)
+      return
+    }
+    void tablePrefs.save({ columns: uniqueIds, frozen_columns: newFrozenCount }).then(saved => {
+      if (saved) toast.success(text("Columns updated successfully"))
+    })
   }
 
   const loadCompanies = React.useCallback(async () => {
@@ -417,11 +602,53 @@ export default function CompaniesPage() {
     // Without a workspace there is no authorized query to run; the auth effect above sends the
     // user to the login page instead of this list showing an empty result.
     if (!workspaceId) return
+    // A saved view's query is applied first, so the list never answers the previous tab's query.
+    if (!savedViews.ready) return
+    // The page size is part of the member's table preference: one request with the right size.
+    if (!tablePrefs.ready) return
 
     const request = ++requestRef.current
+    // Consumed by this request only: a later query change shows its own loading state again.
+    const quiet = quietRefresh.current
+    quietRefresh.current = false
     async function fetchCompanies() {
-      setIsLoading(true)
+      if (!quiet) setIsLoading(true)
       try {
+        if (isBoard) {
+          const query: CompanyBoardQuery = {
+            workspace_id: workspaceId!, search: debouncedSearch, baseView, ownerIds: ownerFilterIds,
+            lifecycleStages: stageFilterIds, sortBy, sortDir, filter: filterBuild.document,
+            summary: summaryFilter ?? undefined, itemsLimit: BOARD_ITEMS_PER_STAGE,
+          }
+          const boardQueryKey = [
+            workspaceId, debouncedSearch, baseView, ownerFilterIds.join(","), stageFilterIds.join(","),
+            sortBy, sortDir, summaryFilter ?? "", JSON.stringify(filterBuild.document),
+          ].join("|")
+          // A quiet refresh of the same query keeps each column's loaded pages; any query change starts at page 1.
+          const pagesByStage = quiet && boardQueryKeyRef.current === boardQueryKey
+            ? new Map(boardPagesRef.current)
+            : undefined
+          const result = await fetchBoardPages(query, {
+            pagesByStage,
+            isStale: () => request !== requestRef.current,
+          })
+          if (result.status === "stale") return
+          if (result.status === "error") { setLoadError(result.error); return }
+          boardQueryRef.current = query
+          boardQueryKeyRef.current = boardQueryKey
+          boardPagesRef.current = result.loadedPages
+          stageRevisionRef.current.clear()
+          setLoadError(null)
+          setBoardData(result.columns)
+          setData(result.columns.flatMap(column => column.items))
+          setListMeta(result.meta)
+          return
+        }
+        setBoardData(null)
+        boardQueryRef.current = null
+        boardQueryKeyRef.current = null
+        boardPagesRef.current.clear()
+        stageRevisionRef.current.clear()
         const { data: rows, error, meta } = await companiesService.getAll({
           workspace_id: workspaceId!,
           search: debouncedSearch,
@@ -446,6 +673,8 @@ export default function CompaniesPage() {
         if (rows.length === 0 && page > 1) {
           const lastPage = Math.max(1, Math.ceil(meta.total / requestLimit))
           if (lastPage < page) {
+            // Stepping back after another user's delete stays as quiet as the read that found it.
+            quietRefresh.current = quiet
             setPage(lastPage)
             return
           }
@@ -462,7 +691,43 @@ export default function CompaniesPage() {
     }
     fetchCompanies()
   }, [workspaceId, debouncedSearch, baseView, ownerFilterIds, stageFilterIds, page, requestLimit,
-      sortBy, sortDir, refreshKey, isBoard, setPage, filterBuild.document, summaryFilter])
+      sortBy, sortDir, refreshKey, isBoard, setPage, filterBuild.document, summaryFilter, savedViews.ready, tablePrefs.ready])
+
+  // A committed change by anyone re-reads the same authorized query: the notice only says the list
+  // is stale, so rows, counts and Summary all come from HTTP. A (re)subscription or a revoke also
+  // re-reads, which covers changes missed while disconnected and removes rows after lost access.
+  // An open inline edit or bulk edit keeps the rows it was opened on: the cell editor follows its
+  // company by id, but a re-read underneath it would swap in a newer stored value and version the
+  // user has not seen. Reload (after a refused save) re-reads on request, and the editor then shows
+  // the value stored now beside the draft.
+  const refreshBlocked = inlineEditing || bulkEditOpen
+  useRealtimeRecords({
+    workspaceId,
+    resources: ["companies"],
+    enabled: !isMockMode,
+    onStatus: status => {
+      setRealtimeStatus(status)
+      if (status === "revoked") {
+        // Rows read under the old access must not stay on screen while the re-read runs.
+        setData([]); setSelectedCompany(null); setHistoryPanelOpen(false); clearSelection()
+      }
+    },
+    onChange: ({ resources, resync }) => {
+      if (!resync && !resources.includes("companies")) return
+      setRealtimePending(true)
+    },
+  })
+  React.useEffect(() => {
+    if (!realtimePending || (refreshBlocked && realtimeStatus !== "revoked")) return
+    let cancelled = false
+    queueMicrotask(() => {
+      if (cancelled) return
+      quietRefresh.current = true
+      setRealtimePending(false)
+      setRefreshKey(k => k + 1)
+    })
+    return () => { cancelled = true }
+  }, [realtimePending, refreshBlocked, realtimeStatus])
 
   // A row that another user deleted leaves the page on the next read; its id must not keep
   // counting as selected while it is no longer on screen.
@@ -486,31 +751,36 @@ export default function CompaniesPage() {
   const scopeCounts: Record<string, number> = listMeta.counts
     ? { all: listMeta.counts.all, my: listMeta.counts.mine, "new-today": listMeta.counts.new_today }
     : {}
-  const tabItems = openTabIds.map(id => {
-    const standardTab = [
-      { id: "all", label: text("All companies"), closable: false },
-      { id: "my", label: text("My companies"), closable: true },
-      { id: "new-today", label: text("New today"), closable: true },
-    ].find(t => t.id === id);
+  const displayedView = (id: string) =>
+    savedViews.active?.id === id ? savedViews.active : savedViews.views.find(view => view.id === id)
 
-    if (standardTab) {
-      return { 
-        ...standardTab, 
-        label: tabLabels[id] || standardTab.label,
-        color: tabColors[id],
-        count: scopeCounts[id] ?? (activeTab === id ? listMeta.total : undefined)
-      };
-    }
-
-    // Custom views
-    return {
-      id,
-      label: tabLabels[id] || id,
-      color: tabColors[id],
-      count: undefined,
-      closable: true
-    };
-  })
+  const systemTabs = [
+    { id: "all", label: text("All companies"), closable: false },
+    { id: "my", label: text("My companies"), closable: true },
+    { id: "new-today", label: text("New today"), closable: true },
+  ]
+  const tabItems = [
+    // A closed system tab is hidden in the member's table preference; it holds no stored query.
+    ...systemTabs.filter(tab => !hiddenTabs.includes(tab.id)).map(tab => ({
+      ...tab,
+      label: tabLabels[tab.id] || tab.label,
+      color: tabColors[tab.id],
+      canReorder: false,
+      count: scopeCounts[tab.id] ?? (activeTab === tab.id ? listMeta.total : undefined),
+    })),
+    // Saved views come from the server: closing one is deleting it (after a confirmation), so a
+    // view the member cannot delete (someone else's shared view) offers no close button.
+    ...savedViews.views.map(view => ({
+      id: view.id,
+      label: view.name,
+      closable: view.can_delete,
+      canRename: view.can_edit,
+      canReorder: view.can_edit,
+      showCount: activeTab === view.id,
+      color: tabColors[view.id] ?? (savedViews.active?.id === view.id ? savedViews.active.definition?.color ?? undefined : undefined),
+      count: activeTab === view.id ? listMeta.total : undefined,
+    })),
+  ]
 
   // The pager describes the whole server result, so it is wired to the query rather than to
   // the rows currently rendered.
@@ -522,21 +792,17 @@ export default function CompaniesPage() {
     onPageSizeChange: handlePageSizeChange,
   }), [isBoard, page, requestLimit, listMeta.total, setPage, handlePageSizeChange])
 
-  const handleAddTab = () => {
-    const name = prompt(text("Enter view name:"))
-    if (!name) return
-    const id = name.toLowerCase().replace(/\s+/g, '-') + '-' + Date.now()
-    setOpenTabIds([...openTabIds, id])
-    setTabLabels(prev => ({ ...prev, [id]: name }))
-    setActiveTab(id)
-  }
+  // New view saves the query on screen as a server view (C5), named in a dialog.
+  const handleAddTab = () => setViewDialog({})
 
   const handleCloseTab = (id: string) => {
-    const newOpenTabs = openTabIds.filter(tid => tid !== id);
-    setOpenTabIds(newOpenTabs);
-    if (activeTab === id) {
-      setActiveTab(newOpenTabs[0] || "all");
+    if (!isSystemCompanyView(id)) {
+      const view = displayedView(id)
+      if (view?.can_delete) setDeleteView(view)
+      return
     }
+    void tablePrefs.save({ hidden_tabs: [...new Set([...hiddenTabs, id])] })
+    if (activeTab === id) savedViews.select("all")
   }
 
   const getFilterConfig = (id: string) => {
@@ -713,10 +979,12 @@ export default function CompaniesPage() {
     toggleProperty(propId === "company-owner" ? "owner" : propId, value);
   }, [toggleProperty]);
 
+  // A refused save throws RefusedWrite after reporting it: the table keeps the typed value in the cell.
   const handleUpdateCell = async (company: Company, columnId: string, value: string | number | boolean | null) => {
-    if (!canEdit) {
-      toast.error(text("You don't have permission to edit companies"))
-      return
+    if (!canEditRow(company)) {
+      const denied = text("You don't have permission to edit companies")
+      toast.error(denied)
+      throw new RefusedWrite(denied)
     }
     if (!workspaceId) return
 
@@ -733,28 +1001,37 @@ export default function CompaniesPage() {
         }
       }
 
-      const { error } = await companiesService.update(company.id, updates, workspaceId)
+      // The row's own version: a newer change by someone else is refused (412), never overwritten.
+      const { error } = await companiesService.update(company.id, updates, workspaceId, companyVersion(company))
       if (error) {
         // The toast is the only report of a refused edit: keep the conflict's meaning and its language
-        // instead of throwing the transport's English sentence away for a generic one.
-        toast.error(serviceErrorText(language, error) ?? text("Failed to update company"))
-        return
+        // instead of throwing the transport's English sentence away for a generic one. A conflict keeps
+        // the unsaved value on screen and offers Reload; nothing is retried automatically.
+        // Reload is quiet: the table stays mounted, so the cell editor keeps the draft on its company.
+        const reload = () => { quietRefresh.current = true; setRefreshKey(k => k + 1) }
+        const label = allColumnOptions.find(option => option.id === columnId)?.label
+        throw new RefusedWrite(reportCompanyWriteError({ error, language, text, fallback: text("Failed to update company"),
+          draft: value, onReload: reload,
+          // Compare shows the unsaved value beside the newer save (C3); the cell keeps the draft meanwhile.
+          onCompare: canCompareCompany() ? () => openCompanyCompare({
+            companyId: company.id, workspaceId, field: columnId, draft: value, onReload: reload,
+            label: typeof label === "string" && label ? label : companyFieldCaption(text, columnId),
+          }) : undefined }))
       }
 
       toast.success(text("Company updated"))
       setRefreshKey(k => k + 1)
     } catch (err: unknown) {
+      if (err instanceof RefusedWrite) throw err
       // A thrown failure has no code, so the reader gets the neutral sentence for their language.
       console.error("Failed to update company:", { message: (err as Error)?.message })
-      toast.error(serviceErrorText(language, fromThrown(err)) ?? text("Failed to update company"))
+      const message = serviceErrorText(language, fromThrown(err)) ?? text("Failed to update company")
+      toast.error(message)
+      throw new RefusedWrite(message)
     }
   }
 
   const handleCompanyDragEnd = async (result: { active: string; over: string | null; overColumn?: string }) => {
-    if (!canEdit) {
-      toast.error(text("You don't have permission to edit companies"))
-      return
-    }
     if (!workspaceId) return
 
     const { active, over, overColumn } = result
@@ -763,28 +1040,163 @@ export default function CompaniesPage() {
 
     const company = data.find(c => c.id === active)
     if (!company) return
+    if (!canEditRow(company)) {
+      toast.error(text("You don't have permission to edit companies"))
+      return
+    }
 
-    const targetStage = (overColumn || over) === "null" ? null : (overColumn || over)
-    if (company.lifecycle_stage === targetStage) return
-
-    const previousStage = company.lifecycle_stage
-
-    // Optimistic update
-    setRefreshKey(k => k + 1)
+    // A drop lands on a column or on a card inside one; only a column id names the stage.
+    const targetId = overColumn || boardData?.find(column => column.stage_id === over)?.stage_id
+      || data.find(item => item.id === over)?.lifecycle_stage || over
+    const target = boardData?.find(column => column.stage_id === (targetId ?? "null"))
+    const targetStage = !targetId || targetId === "null" ? null : targetId
+    if ((company.lifecycle_stage || null) === targetStage) return
+    // A stage that is no longer offered keeps its companies visible, but the server would refuse a move into it.
+    if (target && !target.available) {
+      toast.error(text("This stage is no longer available. Choose an active stage."))
+      return
+    }
+    const from = company.lifecycle_stage || "null"
+    const to = targetStage ?? "null"
+    const previous = boardData
+    const fromWasUnavailable = boardData?.find(column => column.stage_id === from)?.available === false
+    const moveQueryKey = boardQueryKeyRef.current
+    const moveRequest = requestRef.current
+    // Snapshot each affected column's loaded pages before the optimistic edit so both keep their depth.
+    const targetPages = new Map<string, number>([
+      [from, boardPagesRef.current.get(from) ?? 1],
+      [to, boardPagesRef.current.get(to) ?? 1],
+    ])
+    // The card moves at once; the counts follow the move until the server's answer replaces them.
+    const moved = { ...company, lifecycle_stage: targetStage } as Company
+    setBoardData(columns => columns && columns.map(column =>
+      column.stage_id === from ? { ...column, count: Math.max(0, column.count - 1), items: column.items.filter(item => item.id !== company.id) }
+      : column.stage_id === to ? { ...column, count: column.count + 1, items: [moved, ...column.items] }
+      : column))
+    setData(rows => rows.map(row => row.id === company.id ? moved : row))
 
     try {
+      // The card's own version: a newer change by someone else is refused (412), never overwritten.
       const { error } = await companiesService.update(active, {
         lifecycle_stage: targetStage
-      }, workspaceId)
-      if (error) throw error
-      
+      }, workspaceId, companyVersion(company))
+      if (error) {
+        if (requestRef.current === moveRequest) {
+          setBoardData(previous)
+          setData(rows => rows.map(row => row.id === company.id ? company : row))
+        }
+        reportCompanyWriteError({ error, language, text, fallback: text("Failed to move company"),
+          onReload: () => { quietRefresh.current = true; setRefreshKey(k => k + 1) } })
+        return
+      }
       toast.success(text("Moved {name} to {stage}", {
         name: company.name,
-        stage: targetStage === null ? text("Unassigned") : targetStage,
+        stage: target ? (target.stage_id === "null" ? text("Unassigned") : target.label) : targetStage ?? text("Unassigned"),
       }))
     } catch (err) {
-      setRefreshKey(k => k + 1)
-      toast.error(text("Failed to move company"))
+      if (requestRef.current === moveRequest) {
+        setBoardData(previous)
+        setData(rows => rows.map(row => row.id === company.id ? company : row))
+      }
+      toast.error(serviceErrorText(language, fromThrown(err)) ?? text("Failed to move company"))
+      return
+    }
+
+    // Re-read only the two affected columns so untouched columns keep their cards and no full refresh runs.
+    const query = boardQueryRef.current
+    if (!query || boardQueryKeyRef.current !== moveQueryKey) return
+    const request = requestRef.current
+    const revision = ++stageSeqRef.current
+    stageRevisionRef.current.set(from, revision)
+    stageRevisionRef.current.set(to, revision)
+
+    try {
+      const result = await fetchBoardPages(query, {
+        stages: [from, to],
+        pagesByStage: targetPages,
+        isStale: () => request !== requestRef.current
+          || (stageRevisionRef.current.get(from) !== revision && stageRevisionRef.current.get(to) !== revision),
+      })
+      if (result.status === "stale") return
+      if (result.status === "error") {
+        toast.error(serviceErrorText(language, result.error) ?? text("The companies could not be loaded."))
+        return
+      }
+
+      const returnedByStage = new Map(result.columns.map(column => [column.stage_id, column]))
+      const appliedStages = new Set<string>()
+      const updatedByStage = new Map<string, CompanyBoardColumn>()
+      for (const stageId of [from, to]) {
+        if (stageRevisionRef.current.get(stageId) !== revision) continue
+        appliedStages.add(stageId)
+        const refreshed = returnedByStage.get(stageId)
+        if (refreshed) {
+          updatedByStage.set(stageId, refreshed)
+          boardPagesRef.current.set(stageId, result.loadedPages.get(stageId) ?? 1)
+        } else if (stageId === from && fromWasUnavailable) {
+          boardPagesRef.current.delete(stageId)
+        }
+      }
+      if (appliedStages.size === 0) return
+
+      setBoardData(current => {
+        if (!current) return current
+        const next: CompanyBoardColumn[] = []
+        for (const column of current) {
+          if (!appliedStages.has(column.stage_id)) {
+            next.push(column)
+            continue
+          }
+          const refreshed = updatedByStage.get(column.stage_id)
+          if (refreshed) next.push(refreshed)
+          else if (column.available) next.push(column)
+          // A retired stage omitted by the server now has no matching companies and leaves the board.
+        }
+        return next
+      })
+      const refreshedItems = [...updatedByStage.values()].flatMap(column => column.items)
+      const refreshedIds = new Set(refreshedItems.map(item => item.id))
+      setData(rows => [
+        ...rows.filter(row => {
+          const stageId = row.lifecycle_stage || "null"
+          if (refreshedIds.has(row.id)) return false
+          if (updatedByStage.has(stageId)) return false
+          if (appliedStages.has(stageId) && !returnedByStage.has(stageId) && stageId === from && fromWasUnavailable) return false
+          return true
+        }),
+        ...refreshedItems,
+      ])
+    } catch (err) {
+      if (request === requestRef.current) {
+        toast.error(serviceErrorText(language, fromThrown(err)) ?? text("The companies could not be loaded."))
+      }
+    }
+  }
+
+  // More cards of one column, from the same query and order; the count stays the server's.
+  const handleBoardLoadMore = async (stageId: string) => {
+    const query = boardQueryRef.current
+    const column = boardData?.find(item => item.stage_id === stageId)
+    if (!query || !column?.next_page || loadingMoreStages.current.has(stageId)) return
+    const nextPage = column.next_page
+    const request = requestRef.current
+    const revision = ++stageSeqRef.current
+    stageRevisionRef.current.set(stageId, revision)
+    loadingMoreStages.current.add(stageId)
+    try {
+      const { columns, error } = await companiesService.board({ ...query, page: nextPage, stages: [stageId] })
+      if (request !== requestRef.current || stageRevisionRef.current.get(stageId) !== revision) return
+      if (error) { toast.error(serviceErrorText(language, error) ?? text("The companies could not be loaded.")); return }
+      const more = columns.find(item => item.stage_id === stageId)
+      if (!more) return
+      boardPagesRef.current.set(stageId, Math.max(boardPagesRef.current.get(stageId) ?? 1, nextPage))
+      setBoardData(current => current && current.map(item => item.stage_id !== stageId ? item : {
+        ...item, count: more.count, next_page: more.next_page,
+        items: appendUniqueCompanies(item.items, more.items),
+      }))
+      setData(rows => appendUniqueCompanies(rows, more.items))
+    } finally {
+      loadingMoreStages.current.delete(stageId)
     }
   }
 
@@ -812,29 +1224,6 @@ export default function CompaniesPage() {
     }
   }
 
-  const handleBulkExport = () => {
-    const exportData = selectedItems.map(c => ({
-      "Name": c.name,
-      "Domain": c.domain,
-      "Industry": c.industry,
-      "Lifecycle Stage": c.lifecycle_stage,
-    }))
-    exportToCSV(exportData, `companies-export-${Date.now()}.csv`)
-    if (workspaceId) {
-      logAudit({
-        workspace_id: workspaceId,
-        action: 'Export',
-        category: 'Company',
-        subcategory: 'Companies Exported',
-        source: 'web',
-        modifiedBy: user,
-      })
-    }
-    toast.success(text(count > 1 ? "Exported {count} companies" : "Exported {count} company", {
-      count: number(count),
-    }))
-  }
-
   const bulkEditFields: BulkEditField[] = React.useMemo(() => [
     {
       id: "lifecycle_stage",
@@ -850,58 +1239,46 @@ export default function CompaniesPage() {
     },
   ], [lifecycleStages, owners, text])
 
-  const handleExportSlideOver = (format: ExportFormat, columnIds: string[], scope: ExportScope) => {
-    if (format !== "csv") {
-      toast.info(text("Only CSV export is supported in this client-side build"))
+  const handleExportSlideOver = async (format: ExportFormat, columnIds: string[], scope: ExportScope) => {
+    if (format !== "csv" && format !== "xlsx") {
+      toast.info(text("Only CSV and Excel exports are supported"))
+      return false
     }
     // A "selected" export must never widen quietly to the page on screen: the selection is
     // retired whenever the query changes, so an empty one means those rows are gone.
-    const source = scope === "selected" ? selectedItems : data
-    if (source.length === 0) {
-      toast.error(scope === "selected"
-        ? text("The selected companies are no longer on this page. Select them again to export.")
-        : text("Nothing to export"))
-      return
+    if (scope === "selected" && selectedItems.length === 0) {
+      toast.error(text("The selected companies are no longer on this page. Select them again to export."))
+      return false
     }
-    if (scope !== "selected" && listMeta.total > source.length) {
-      // The file is assembled in the browser from the rows on screen, so say which rows it holds.
-      toast.info(text("Exporting the {count} rows loaded on this page of {total}. A full server export is not available yet.", {
-        count: number(source.length), total: number(listMeta.total),
-      }))
-    }
-    const labelOf = (id: string) => exportColumns.find(c => c.id === id)?.label || id
-    const fieldMap: Record<string, (c: Company) => unknown> = {
-      name: (c) => c.name,
-      industry: (c) => c.industry,
-      size: (c) => c.size,
-      owner: (c) => c.owner ? `${c.owner.first_name ?? ""} ${c.owner.last_name ?? ""}`.trim() : "",
-      phone: (c) => c.phone,
-      lifecycle_stage: (c) => c.lifecycle_stage,
-      createDate: (c) => c.created_at,
-    }
-    const exportData = source.map((c) => {
-      const row: Record<string, unknown> = {}
-      for (const id of columnIds) {
-        const accessor = fieldMap[id]
-        row[labelOf(id)] = accessor ? accessor(c) : ""
-      }
-      return row
-    })
-    const date = new Date().toISOString().slice(0, 10)
-    exportToCSV(exportData, `companies_${date}.csv`)
-    if (workspaceId) {
-      logAudit({
-        workspace_id: workspaceId,
-        action: 'Export',
-        category: 'Company',
-        subcategory: 'Companies Exported',
-        source: 'web',
-        modifiedBy: user,
+    try {
+      // The file is built on the server from the list's own query, so it holds every matching
+      // row the reader may see, not only the page on screen.
+      const { data: file, error } = await companiesService.export({
+        search: debouncedSearch, baseView, ownerIds: ownerFilterIds, lifecycleStages: stageFilterIds,
+        sortBy, sortDir, filter: filterBuild.document, summary: summaryFilter ?? undefined,
+      }, {
+        scope, format, columns: columnIds, ids: scope === "selected" ? selectedItems.map(c => c.id) : undefined,
+        headerLanguage: language === "ar" ? "ar" : "en",
       })
+      if (error) { toast.error(serviceErrorText(language, error)); return false }
+      if (!file) return false
+      const bytes = Uint8Array.from(atob(file.content_base64), c => c.charCodeAt(0))
+      const url = URL.createObjectURL(new Blob([bytes], { type: file.content_type }))
+      const link = document.createElement("a")
+      link.href = url
+      link.download = file.file_name
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      setTimeout(() => URL.revokeObjectURL(url), 1000)
+      toast.success(text(file.count === 1 ? "Exported {count} company" : "Exported {count} companies", {
+        count: number(file.count),
+      }))
+      return true
+    } catch (failure) {
+      toast.error(serviceErrorText(language, fromThrown(failure)))
+      return false
     }
-    toast.success(text(exportData.length > 1 ? "Exported {count} companies" : "Exported {count} company", {
-      count: number(exportData.length),
-    }))
   }
 
   const handleBulkEditUpdate = async (updates: Record<string, any>) => {
@@ -966,6 +1343,8 @@ export default function CompaniesPage() {
       && activeFilterCount === 0 && activeTab === "all")
 
 
+  const canSaveView = !savedViews.busy && unappliedFilters.length === 0
+
   return (
     <CrmPageLayout lang={language} dir={dir} className="h-full pb-0">
       <CrmPageHeader 
@@ -987,16 +1366,26 @@ export default function CompaniesPage() {
         <CrmTabs 
           items={tabItems} 
           activeTab={activeTab} 
-          onTabChange={setActiveTab}
+          onTabChange={(id) => { if (!savedViews.busy) { clearSelection(); savedViews.select(id) } }}
           onTabClose={handleCloseTab}
           onAddTab={handleAddTab}
-          onReorder={(items) => setOpenTabIds(items.map(i => i.id))}
+          addDisabled={!canSaveView || !savedViews.sharing?.can_create_private}
+          onReorder={(items) => {
+            void savedViews.reorder(items.map(i => i.id).filter(id => !isSystemCompanyView(id)))
+          }}
           onRenameTab={(id, newName) => {
-            setTabLabels(prev => ({ ...prev, [id]: newName }))
-            toast.success(text('View renamed to "{name}"', { name: newName }))
+            if (isSystemCompanyView(id)) {
+              setTabLabels(prev => ({ ...prev, [id]: newName }))
+              toast.success(text('View renamed to "{name}"', { name: newName }))
+              return
+            }
+            const view = displayedView(id)
+            if (view?.can_edit) void savedViews.update(view, { name: newName })
           }}
           onColorChangeTab={(id, color) => {
-            setTabColors(prev => ({ ...prev, [id]: color }))
+            // The open saved view keeps its color in its definition; Save changes stores it.
+            if (savedViews.active?.id === id && activeTab === id) setViewColor(color)
+            else setTabColors(prev => ({ ...prev, [id]: color }))
             toast.success(text("Color updated"))
           }}
           className="ml-0"
@@ -1004,6 +1393,86 @@ export default function CompaniesPage() {
           dir={dir}
         />
       </CrmPageHeader>
+
+      {(hiddenTabs.length > 0 || tablePrefs.loadError || tablePrefs.saveError) && (
+        <div className="px-4 pt-2 flex flex-wrap items-center gap-2 text-xs" aria-label={text("Table settings")}>
+          {(tablePrefs.loadError || tablePrefs.saveError) && (
+            <div role="alert" className="text-destructive flex items-center gap-2">
+              <span>
+                {tablePrefs.loadError
+                  ? text("Your table settings could not be loaded. Changes are not saved until they load.")
+                  : text("Your table settings could not be saved.")}
+              </span>
+              {tablePrefs.loadError && (
+                <button type="button" className="underline font-medium" onClick={tablePrefs.retry}>{text("Retry")}</button>
+              )}
+            </div>
+          )}
+          {hiddenTabs.map(id => {
+            const tab = systemTabs.find(item => item.id === id)
+            return tab ? (
+              <Button key={id} size="sm" variant="ghost" disabled={tablePrefs.saving}
+                onClick={() => { void tablePrefs.save({ hidden_tabs: hiddenTabs.filter(item => item !== id) }) }}>
+                {text("Show {name}", { name: tabLabels[id] || tab.label })}
+              </Button>
+            ) : null
+          })}
+        </div>
+      )}
+
+      {(savedViews.active || savedViews.error) && (
+        <div className="px-4 pt-2 flex flex-wrap items-center gap-2 text-xs" aria-label={text("Saved views")}>
+          {savedViews.error && (
+            <div role="alert" className="text-destructive flex items-center gap-2">
+              <span>{serviceErrorText(language, savedViews.error)}</span>
+              <button type="button" className="underline font-medium" onClick={() => { void savedViews.reload() }}>
+                {text("Retry")}
+              </button>
+            </div>
+          )}
+          {savedViews.active && (
+            <div className="flex flex-wrap items-center gap-2">
+              {viewRestoreGap && (
+                <span role="alert" className="text-destructive font-medium">
+                  {text("This view has conditions the filter panel cannot show. Reload it or save your filters as a new view.")}
+                </span>
+              )}
+              {savedViews.dirty && !viewRestoreGap && (
+                <span role="status" className="rounded-full bg-amber-500/10 px-2.5 py-0.5 font-medium text-amber-700 dark:text-amber-300">
+                  {text("Unsaved view changes")}
+                </span>
+              )}
+              {savedViews.conflict && (
+                <span role="alert" className="text-destructive font-medium">
+                  {text("This view changed. Reload it or save your draft as a new view.")}
+                </span>
+              )}
+              {savedViews.dirty && savedViews.active.can_edit && (
+                <Button
+                  size="sm"
+                  disabled={!canSaveView || savedViews.conflict || viewRestoreGap}
+                  onClick={() => { if (savedViews.active) void savedViews.update(savedViews.active, { definition: viewDefinition }) }}
+                >
+                  {text("Save changes")}
+                </Button>
+              )}
+              <Button size="sm" variant="outline" disabled={!canSaveView || !savedViews.sharing?.can_create_private} onClick={handleAddTab}>
+                {text("Save as new")}
+              </Button>
+              {(savedViews.dirty || savedViews.conflict) && (
+                <Button size="sm" variant="outline" disabled={savedViews.busy} onClick={savedViews.discard}>
+                  {text(savedViews.conflict || viewRestoreGap ? "Reload view" : "Discard")}
+                </Button>
+              )}
+              {savedViews.active.can_edit && (
+                <Button size="sm" variant="outline" disabled={savedViews.busy} onClick={() => setViewDialog({ view: savedViews.active! })}>
+                  {text("Manage saved view")}
+                </Button>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Table surface: search/filter toolbar + scrolling table body + pagination.
           Mirrors the Contacts page layout so the pagination footer stays inside the
@@ -1024,7 +1493,7 @@ export default function CompaniesPage() {
         viewMode={viewMode}
         onViewModeChange={setViewMode}
         onEditColumnsClick={() => setColumnEditorOpen(true)}
-        onExportClick={() => setExportOpen(true)}
+        onExportClick={canExport ? () => setExportOpen(true) : undefined}
         tableSettings={tableSettings}
         onTableSettingsChange={saveTableSettings}
         language={language}
@@ -1051,10 +1520,15 @@ export default function CompaniesPage() {
             onSuccess={() => setRefreshKey(k => k + 1)}
             language={language}
             dir={dir}
+            canEditRecord={canEditRow}
           />}</>
         }
       >
       <div className="flex-1 min-h-0 flex flex-col">
+          {!isMockMode && realtimeStatus !== "connected" && (
+            <p role="status" className="px-5 py-2 text-xs text-muted-foreground">{text(realtimeStatus === "revoked" ? "Live access changed. Reloading authorized data." : "Live updates are reconnecting.")}</p>
+          )}
+          {realtimePending && refreshBlocked && <p role="status" className="px-5 py-2 text-xs text-primary">{text("Updates available. Close the editor or preview to refresh.")}</p>}
           {isLoading ? (
               <CrmTableSkeleton columnCount={visibleColumnIds.length - 1} rowCount={10} />
             ) : loadError ? (
@@ -1101,11 +1575,13 @@ export default function CompaniesPage() {
                       onFilterChange={handleSummaryChange}
                     />
                     <CrmDataTable 
-                      key={`companies-table-${columnVersion}`}
+                      key={`companies-table-${columnVersion}-${tablePrefs.ready ? "prefs" : "defaults"}`}
                       columns={tableColumns} 
                       data={data}
                       onRowClick={handleRowClick}
                       onUpdateCell={handleUpdateCell}
+                      canEditRow={canEditRow}
+                      onEditingChange={setInlineEditing}
                       entityName="company"
                       selectedIds={selectedIds}
                       onToggleOne={toggleOne}
@@ -1154,6 +1630,24 @@ export default function CompaniesPage() {
                       </>
                     )}
                     onDragEnd={handleCompanyDragEnd}
+                    renderFooter={(items: Company[], column: BoardColumn) => {
+                      const total = column.count ?? items.length
+                      const remaining = total - items.length
+                      return (
+                        <>
+                          <div className="flex items-center justify-between px-1 py-1 text-[12px]">
+                            <span className="font-medium text-muted-foreground">{text("companies")}</span>
+                            <span className="font-bold text-foreground tabular-nums">{number(total)}</span>
+                          </div>
+                          {column.nextPage != null && remaining > 0 && (
+                            <button type="button" onClick={() => { void handleBoardLoadMore(column.id) }}
+                              className="mt-1 w-full rounded-md border border-border/60 py-1 text-[12px] font-medium text-muted-foreground transition-colors hover:bg-muted/50 hover:text-foreground">
+                              {text("Show {count} more", { count: number(remaining) })}
+                            </button>
+                          )}
+                        </>
+                      )
+                    }}
                     language={language}
                     dir={dir}
                   />
@@ -1207,7 +1701,7 @@ export default function CompaniesPage() {
             entityName="company"
             onDelete={handleBulkDelete}
             onAssignOwner={handleBulkAssign}
-            onExport={() => setExportOpen(true)}
+            onExport={canExport ? () => setExportOpen(true) : undefined}
             onEdit={() => setBulkEditOpen(true)}
             onCreateTask={() => setCreateTaskOpen(true)}
             onClear={clearSelection}
@@ -1246,8 +1740,9 @@ export default function CompaniesPage() {
         onOpenChange={setExportOpen}
         entityLabel="Companies"
         columns={exportColumns}
-        totalCount={listMeta.total}
-        filteredCount={data.length}
+        formats={["csv", "xlsx"]}
+        totalCount={listMeta.workspaceTotal ?? listMeta.total}
+        filteredCount={listMeta.total}
         selectedCount={count}
         hasActiveFilter={activeFilterCount > 0}
         onExport={handleExportSlideOver}
@@ -1262,6 +1757,48 @@ export default function CompaniesPage() {
         open={historyPanelOpen}
         onOpenChange={setHistoryPanelOpen}
       />}
+      {viewDialog && (
+        <SavedViewDialog
+          view={viewDialog.view}
+          options={savedViews.sharing}
+          language={language}
+          dir={dir}
+          busy={savedViews.busy}
+          onClose={() => setViewDialog(null)}
+          onSave={(meta) => (
+            viewDialog.view
+              ? savedViews.update(viewDialog.view, meta)
+              : savedViews.create({ ...meta, resource: "companies", definition: viewDefinition })
+          )}
+        />
+      )}
+
+      {deleteView && (
+        <Dialog open onOpenChange={(open) => { if (!open && !savedViews.busy) setDeleteView(null) }}>
+          <DialogContent dir={dir} className="sm:max-w-md text-start">
+            <DialogHeader>
+              <DialogTitle>{text("Delete saved view")}</DialogTitle>
+              <DialogDescription>
+                {text('Are you sure you want to delete "{name}"?', { name: deleteView.name })}
+              </DialogDescription>
+            </DialogHeader>
+            <div className="flex justify-end gap-2 pt-2">
+              <Button variant="outline" disabled={savedViews.busy} onClick={() => setDeleteView(null)}>
+                {text("Cancel")}
+              </Button>
+              <Button
+                variant="destructive"
+                disabled={savedViews.busy}
+                onClick={async () => { if (await savedViews.remove(deleteView)) setDeleteView(null) }}
+              >
+                {text("Delete")}
+              </Button>
+            </div>
+          </DialogContent>
+        </Dialog>
+      )}
+
+      <CompanyConflictCompareHost language={language} dir={dir} />
     </CrmPageLayout>
   )
 }

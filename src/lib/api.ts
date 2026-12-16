@@ -8,6 +8,7 @@ import { mockDealStageCodes, mockPipelineStages } from '@/mock/data/pipelineStag
 import { DEFAULT_STAGES_MAP, StageConfig } from '@/lib/default-object-configs'
 import { isMockMode } from '@/lib/api-mode'
 import { httpApi } from '@/lib/http-api'
+import type { ServiceErrorDetails } from '@/lib/types/crm'
 
 const PROPERTIES_STORAGE_KEY = 'crm_property_overrides'
 // Properties created at runtime — `mockProperties` is module state, so they
@@ -90,6 +91,8 @@ export interface ApiResponse<T = unknown> {
   status?: number
   code?: string
   etag?: string
+  /** Real transport only: facts the problem body attached, such as a broken Property rule. */
+  details?: ServiceErrorDetails
 }
 
 interface MockRequestOptions { ifMatch?: string }

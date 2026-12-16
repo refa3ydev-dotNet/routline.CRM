@@ -1,6 +1,6 @@
 "use client"
 
-import React, { useCallback, useEffect, useState } from "react"
+import React, { useCallback, useEffect, useRef, useState } from "react"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { AlertTriangle, ArrowLeft, KeyRound, RefreshCw, ShieldAlert } from "lucide-react"
@@ -35,6 +35,8 @@ export function SuperAdminLayout({ children }: SuperAdminLayoutProps) {
   const { language, status: languageStatus, applyLanguage } = useSettingsLanguage()
   const dir = superAdminDirection(language)
   const [mobileOpen, setMobileOpen] = useState(false)
+  // The mobile Sheet is opened from the masthead, not a SheetTrigger, so focus is returned here on close.
+  const mobileMenuTriggerRef = useRef<HTMLButtonElement>(null)
   const [guard, setGuard] = useState<GuardState>({ status: "checking" })
   const [attempt, setAttempt] = useState(0)
 
@@ -129,7 +131,7 @@ export function SuperAdminLayout({ children }: SuperAdminLayoutProps) {
         lang={language}
         dir={dir}
         data-testid="super-admin-loading-skeleton"
-        className="flex flex-col h-full bg-background text-foreground"
+        className="flex flex-col h-dvh overflow-hidden bg-background text-foreground"
       >
         <div className="h-14 shrink-0 border-b border-border bg-card/80 px-4 lg:px-6 flex items-center justify-between">
           <div className="h-5 w-44 rounded bg-muted animate-pulse" />
@@ -177,7 +179,7 @@ export function SuperAdminLayout({ children }: SuperAdminLayoutProps) {
         : "shell.guard.forbiddenBody"
 
     return (
-      <div lang={language} dir={dir} className="flex flex-col h-full bg-background text-foreground">
+      <div lang={language} dir={dir} className="flex flex-col h-dvh overflow-hidden bg-background text-foreground">
         <SuperAdminMasthead
           language={language}
           dir={dir}
@@ -236,7 +238,7 @@ export function SuperAdminLayout({ children }: SuperAdminLayoutProps) {
   if (guard.status === "error") {
     const errorMessage = superAdminErrorText(language, guard.error, superAdminText(language, "common.loadFailed"))
     return (
-      <div lang={language} dir={dir} className="flex flex-col h-full bg-background text-foreground">
+      <div lang={language} dir={dir} className="flex flex-col h-dvh overflow-hidden bg-background text-foreground">
         <SuperAdminMasthead
           language={language}
           dir={dir}
@@ -282,7 +284,7 @@ export function SuperAdminLayout({ children }: SuperAdminLayoutProps) {
   }
 
   return (
-    <div lang={language} dir={dir} className="flex flex-col h-full bg-background text-foreground">
+    <div lang={language} dir={dir} className="flex flex-col h-dvh overflow-hidden bg-background text-foreground">
       <SuperAdminMasthead
         language={language}
         dir={dir}
@@ -291,15 +293,17 @@ export function SuperAdminLayout({ children }: SuperAdminLayoutProps) {
         workspacesCount={workspacesCount}
         onSignOut={signOut}
         onOpenMobileMenu={() => setMobileOpen(true)}
+        mobileMenuTriggerRef={mobileMenuTriggerRef}
         accessVerified={true}
         showMobileMenu={true}
       />
-      <div className="flex flex-1 min-h-0">
+      <div className="flex flex-1 min-h-0 overflow-hidden">
         <SuperAdminSidebar
           language={language}
           dir={dir}
           mobileOpen={mobileOpen}
           onMobileOpenChange={setMobileOpen}
+          mobileReturnFocusRef={mobileMenuTriggerRef}
         />
         <main className="flex-1 overflow-y-auto h-full crm-scrollbar w-full min-w-0">
           {children}

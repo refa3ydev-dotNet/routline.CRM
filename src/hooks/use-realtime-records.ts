@@ -18,6 +18,11 @@ interface Options {
   onStatus?: (status: RealtimeStatus, reason?: string) => void
   /** A burst of notices becomes one re-read after this quiet window. */
   windowMs?: number
+  /**
+   * A steady stream never goes quiet, so the re-read also runs once the oldest pending notice has
+   * waited this long. Without it every new notice would postpone the read again.
+   */
+  maxWaitMs?: number
   enabled?: boolean
 }
 
@@ -31,6 +36,7 @@ export function useRealtimeRecords({
   onChange,
   onStatus,
   windowMs = 250,
+  maxWaitMs = 750,
   enabled = true,
 }: Options) {
   const change = React.useRef(onChange)
@@ -48,9 +54,12 @@ export function useRealtimeRecords({
     const watched = new Set(key ? key.split(',') : [])
     const stale = new Set<string>()
     let timer: ReturnType<typeof setTimeout> | null = null
+    /** When the oldest notice not yet read arrived; null while nothing is pending. */
+    let pendingSince: number | null = null
     let previousStatus: RealtimeStatus | undefined
     const flush = () => {
       timer = null
+      pendingSince = null
       const changed = [...stale]
       stale.clear()
       change.current({ resources: changed, resync: false })
@@ -59,9 +68,11 @@ export function useRealtimeRecords({
       onEvent: event => {
         if (!watched.has(event.resource)) return
         stale.add(event.resource)
-        // Coalescing is not throttling: the trailing read sees the latest committed state.
+        // The trailing read sees the latest committed state; the cap keeps a stream from starving it.
+        const now = Date.now()
+        pendingSince ??= now
         if (timer) clearTimeout(timer)
-        timer = setTimeout(flush, windowMs)
+        timer = setTimeout(flush, Math.max(0, Math.min(windowMs, pendingSince + maxWaitMs - now)))
       },
       onStatus: (status, reason) => {
         report.current?.(status, reason)
@@ -71,6 +82,7 @@ export function useRealtimeRecords({
         // The HTTP snapshot may precede Subscribe, including on the very first connection. A revoked
         // subscription also invalidates cached rows, so the authorized read can remove lost access.
         if (timer) { clearTimeout(timer); timer = null }
+        pendingSince = null
         stale.clear()
         change.current({ resources: key ? key.split(',') : [], resync: true })
       },
@@ -80,5 +92,5 @@ export function useRealtimeRecords({
       if (timer) clearTimeout(timer)
       release()
     }
-  }, [workspaceId, key, windowMs, enabled])
+  }, [workspaceId, key, windowMs, maxWaitMs, enabled])
 }

@@ -54,6 +54,7 @@ async function registerTestAccount(page: Page, label: string) {
           first_name: 'Ticket',
           last_name: label,
           workspace_name: workspaceName,
+          accepted_terms: true,
         }),
       })
       return { status: regRes.status, ok: regRes.ok }
@@ -67,7 +68,9 @@ async function registerTestAccount(page: Page, label: string) {
   await page.locator('input[type="password"]').fill(password)
   await page.getByRole('button', { name: 'Sign in', exact: true }).click()
 
-  await expect(page.getByRole('status')).toContainText('Checking session', { timeout: 20000 })
+  // Login succeeded once the app leaves /login. "Checking session…" shows only for the moment before
+  // the redirect, so waiting for it raced the redirect.
+  await page.waitForURL((url) => !url.pathname.startsWith('/login'), { timeout: 30000 })
 
   await page.goto('/tickets', { waitUntil: 'domcontentloaded' })
   await expect(page.getByRole('heading', { name: 'Tickets', exact: true })).toBeVisible({ timeout: 60000 })
@@ -105,7 +108,8 @@ async function createTicketViaUi(
   await expect(sheet).toBeVisible()
 
   await sheet.locator('#ticket-subject').fill(subject)
-  await sheet.locator('#ticket-description').fill(description)
+  // Description is a form-layout field; its input id is the layout field id.
+  await sheet.locator('#ticket_description').fill(description)
 
   const postPromise = page.waitForResponse(
     (res) => res.url().includes('/api/v1/tickets') && res.request().method() === 'POST'
@@ -119,6 +123,8 @@ async function createTicketViaUi(
   expect(postRes.status()).toBe(201)
   const created = (await postRes.json()).data
   expect(typeof created.version).toBe('string')
+  expect(created.subject).toBe(subject)
+  expect(created.description).toBe(description)
   await expect(sheet).toHaveCount(0)
 
   return created as { id: string; version: string; subject: string }

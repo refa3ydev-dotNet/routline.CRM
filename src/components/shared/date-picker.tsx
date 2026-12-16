@@ -4,7 +4,6 @@ import * as React from "react"
 import { format } from "date-fns"
 import { CalendarIcon } from "lucide-react"
 import { cn } from "@/lib/utils"
-import { Button } from "@/components/ui/button"
 import { Calendar } from "@/components/ui/calendar"
 import { Input } from "@/components/ui/input"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
@@ -18,6 +17,7 @@ interface DatePickerProps {
   placeholder?: string
   className?: string
   disabled?: boolean
+  invalid?: boolean
 }
 
 function DatePicker({
@@ -29,6 +29,7 @@ function DatePicker({
   placeholder = "mm/dd/yyyy",
   className,
   disabled,
+  invalid,
 }: DatePickerProps) {
   const [open, setOpen] = React.useState(false)
 
@@ -53,6 +54,7 @@ function DatePicker({
           <Input
             dir="ltr"
             aria-label={ariaLabel}
+            aria-invalid={invalid || undefined}
             aria-haspopup="dialog"
             aria-expanded={open}
             readOnly
@@ -63,6 +65,7 @@ function DatePicker({
               "border-border focus-visible:ring-primary text-[13px] cursor-pointer",
               dir === "rtl" ? "pl-9" : "pr-9",
               !parsedDate && "text-muted-foreground",
+              invalid && "border-destructive focus-visible:border-destructive focus-visible:ring-destructive/20",
               className
             )}
             onClick={() => setOpen(true)}

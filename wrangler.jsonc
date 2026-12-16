@@ -16,5 +16,8 @@
   ],
   "vars": {
     "ROUTINE_BACKEND_URL": "https://routine-crm-api.onrender.com"
+  },
+  "triggers": {
+    "crons": ["*/10 * * * *"]
   }
 }

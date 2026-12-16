@@ -34,7 +34,7 @@ async function signUp(language: 'ar' | 'en'): Promise<Account> {
   const password = `L6-${randomUUID()}!a1`
   const registered = await api.post('/api/v1/auth/register', {
     headers: { 'X-CSRF-TOKEN': csrf },
-    data: { email, password, first_name: 'Owner', last_name: 'L6', workspace_name: `L6 workspace ${stamp()}` },
+    data: { email, password, first_name: 'Owner', last_name: 'L6', workspace_name: `L6 workspace ${stamp()}`, accepted_terms: true },
   })
   expect(registered.status(), await registered.text()).toBe(201)
   const login = await api.post('/api/v1/auth/login', { headers: { 'X-CSRF-TOKEN': csrf }, data: { email, password } })

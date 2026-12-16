@@ -239,11 +239,34 @@ export default function BillingPage() {
     setNotes("")
     setMarkPaid(false)
     setPaidDate(today)
+    setFormErrors({})
   }
 
+  const [formErrors, setFormErrors] = React.useState<{
+    workspaceId?: string
+    amount?: string
+    dueDate?: string
+    paidDate?: string
+  }>({})
+
   const handleCreateInvoice = async () => {
+    const nextErrors: typeof formErrors = {}
     const numericAmount = Number(amount)
-    if (!workspaceId || !Number.isFinite(numericAmount) || numericAmount <= 0) return
+    if (!workspaceId) {
+      nextErrors.workspaceId = superAdminText(language, "billing.validation.tenantRequired")
+    }
+    if (!amount.trim() || !Number.isFinite(numericAmount) || numericAmount <= 0) {
+      nextErrors.amount = superAdminText(language, "billing.validation.amountPositive")
+    }
+    if (issuedDate && dueDate && dueDate < issuedDate) {
+      nextErrors.dueDate = superAdminText(language, "billing.validation.dueDateBeforeIssued")
+    }
+    if (markPaid && !paidDate) {
+      nextErrors.paidDate = superAdminText(language, "billing.validation.paidDateRequired")
+    }
+    setFormErrors(nextErrors)
+    if (Object.keys(nextErrors).length > 0) return
+
     setCreating(true)
     try {
       await superAdminBillingService.createInvoice({
@@ -469,7 +492,10 @@ export default function BillingPage() {
                     setPage(1)
                   }}
                 >
-                  <SelectTrigger className="w-[140px] h-8 text-xs bg-background">
+                  <SelectTrigger
+                    aria-label={superAdminText(language, "billing.col.status")}
+                    className="w-[140px] h-8 text-xs bg-background"
+                  >
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent dir={dir}>
@@ -633,9 +659,25 @@ export default function BillingPage() {
             <DialogTitle>{superAdminText(language, "billing.createInvoice")}</DialogTitle>
           </DialogHeader>
           <div className="space-y-4 py-2 text-start">
-            <FormField label={superAdminText(language, "billing.dialog.tenant")}>
-              <Select dir={dir} value={workspaceId} onValueChange={handleTenantSelect}>
-                <SelectTrigger className="h-9 text-xs bg-background">
+            <FormField
+              label={superAdminText(language, "billing.dialog.tenant")}
+              required
+              error={formErrors.workspaceId}
+            >
+              <Select
+                dir={dir}
+                value={workspaceId}
+                onValueChange={(v) => {
+                  handleTenantSelect(v)
+                  setFormErrors((prev) => ({ ...prev, workspaceId: undefined }))
+                }}
+              >
+                <SelectTrigger
+                  aria-invalid={Boolean(formErrors.workspaceId)}
+                  className={`h-9 text-xs bg-background ${
+                    formErrors.workspaceId ? "border-destructive focus:ring-destructive" : ""
+                  }`}
+                >
                   <SelectValue placeholder={superAdminText(language, "billing.dialog.selectTenant")} />
                 </SelectTrigger>
                 <SelectContent dir={dir}>
@@ -649,7 +691,7 @@ export default function BillingPage() {
             </FormField>
 
             <div className="grid grid-cols-2 gap-4">
-              <FormField label={superAdminText(language, "billing.dialog.currency")}>
+              <FormField label={superAdminText(language, "billing.dialog.currency")} required>
                 <Select dir={dir} value={currency} onValueChange={(v) => setCurrency(v as BillingCurrency)}>
                   <SelectTrigger className="h-9 text-xs bg-background">
                     <SelectValue />
@@ -661,15 +703,25 @@ export default function BillingPage() {
                 </Select>
               </FormField>
 
-              <FormField label={superAdminText(language, "billing.dialog.amount")}>
+              <FormField
+                label={superAdminText(language, "billing.dialog.amount")}
+                required
+                error={formErrors.amount}
+              >
                 <Input
                   type="number"
                   min={0.01}
                   step="0.01"
                   dir="ltr"
+                  aria-invalid={Boolean(formErrors.amount)}
                   value={amount}
-                  onChange={(e) => setAmount(e.target.value)}
-                  className="h-9 text-xs tabular-nums"
+                  onChange={(e) => {
+                    setAmount(e.target.value)
+                    setFormErrors((prev) => ({ ...prev, amount: undefined }))
+                  }}
+                  className={`h-9 text-xs tabular-nums ${
+                    formErrors.amount ? "border-destructive focus-visible:ring-destructive" : ""
+                  }`}
                 />
               </FormField>
             </div>
@@ -677,15 +729,28 @@ export default function BillingPage() {
             <div className="grid grid-cols-2 gap-4">
               <FormField label={superAdminText(language, "billing.dialog.issuedDate")}>
                 <DatePicker
+                  dir={dir}
                   value={issuedDate}
                   onChange={(date) => {
                     setIssuedDate(date)
                     setDueDate(addDays(date, 14))
+                    setFormErrors((prev) => ({ ...prev, dueDate: undefined }))
                   }}
                 />
               </FormField>
-              <FormField label={superAdminText(language, "billing.dialog.dueDate")}>
-                <DatePicker value={dueDate} onChange={setDueDate} />
+              <FormField
+                label={superAdminText(language, "billing.dialog.dueDate")}
+                error={formErrors.dueDate}
+              >
+                <DatePicker
+                  dir={dir}
+                  value={dueDate}
+                  onChange={(date) => {
+                    setDueDate(date)
+                    setFormErrors((prev) => ({ ...prev, dueDate: undefined }))
+                  }}
+                  className={formErrors.dueDate ? "border-destructive" : undefined}
+                />
               </FormField>
             </div>
 
@@ -700,15 +765,33 @@ export default function BillingPage() {
 
             <div className="space-y-3">
               <label className="flex items-center gap-2.5 cursor-pointer">
-                <Checkbox checked={markPaid} onCheckedChange={(v) => setMarkPaid(!!v)} />
+                <Checkbox
+                  checked={markPaid}
+                  onCheckedChange={(v) => {
+                    setMarkPaid(!!v)
+                    setFormErrors((prev) => ({ ...prev, paidDate: undefined }))
+                  }}
+                />
                 <span className="text-xs text-foreground">
                   {superAdminText(language, "billing.dialog.markAlreadyPaid")}
                 </span>
               </label>
               {markPaid && (
                 <div className="ps-6">
-                  <FormField label={superAdminText(language, "billing.dialog.paidDate")}>
-                    <DatePicker value={paidDate} onChange={setPaidDate} />
+                  <FormField
+                    label={superAdminText(language, "billing.dialog.paidDate")}
+                    required
+                    error={formErrors.paidDate}
+                  >
+                    <DatePicker
+                      dir={dir}
+                      value={paidDate}
+                      onChange={(date) => {
+                        setPaidDate(date)
+                        setFormErrors((prev) => ({ ...prev, paidDate: undefined }))
+                      }}
+                      className={formErrors.paidDate ? "border-destructive" : undefined}
+                    />
                   </FormField>
                 </div>
               )}
@@ -726,7 +809,7 @@ export default function BillingPage() {
             <Button
               type="button"
               size="sm"
-              disabled={creating || !workspaceId || Number(amount) <= 0}
+              disabled={creating}
               onClick={() => void handleCreateInvoice()}
             >
               {creating

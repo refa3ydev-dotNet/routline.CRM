@@ -68,6 +68,7 @@ export function DealSearchableSelect({
   placeholder = "Search",
   labelKey = "label",
   valueKey = "value",
+  invalid,
   language = "en",
   dir = displayDir({ language }),
 }: {
@@ -79,6 +80,7 @@ export function DealSearchableSelect({
   placeholder?: string
   labelKey?: string
   valueKey?: string
+  invalid?: boolean
 } & CrmDisplayProps) {
   const [open, setOpen] = React.useState(false)
   const selected = options.find((o) => o[valueKey] === value)
@@ -90,7 +92,14 @@ export function DealSearchableSelect({
         <button
           id={id}
           type="button"
-          className="relative w-full h-10 ps-3 pe-8 bg-background border border-border rounded-xs text-start text-[13px] text-foreground flex items-center focus:outline-none focus:ring-1 focus:ring-primary focus:border-primary cursor-pointer"
+          role="combobox"
+          aria-expanded={open}
+          aria-controls={`${id ?? "deal-select"}-listbox`}
+          aria-invalid={invalid || undefined}
+          className={cn(
+            "relative w-full h-10 ps-3 pe-8 bg-background border border-border rounded-xs text-start text-[13px] text-foreground flex items-center focus:outline-none focus:ring-1 focus:ring-primary focus:border-primary cursor-pointer",
+            invalid && "border-destructive focus:ring-destructive focus:border-destructive"
+          )}
         >
           {selected ? (
             <span className="truncate">{String(selected[labelKey])}</span>
@@ -179,6 +188,7 @@ export function ConfiguredDealFields({
             <FormField key={field.id} label={label} htmlFor="title" required={required} error={error}>
               <Input
                 id="title"
+                aria-invalid={Boolean(error) || undefined}
                 value={typeof value === "string" ? value : ""}
                 onChange={(e) => onChange(field.id, e.target.value)}
                 className={cn(
@@ -197,6 +207,7 @@ export function ConfiguredDealFields({
                 language={language}
                 dir={resolvedDir}
                 id="pipeline_id"
+                invalid={Boolean(error)}
                 value={typeof value === "string" ? value : ""}
                 onChange={(val) => onChange(field.id, val)}
                 options={pipelines.map((p) => ({ value: p.id, label: p.name }))}
@@ -213,6 +224,7 @@ export function ConfiguredDealFields({
                 language={language}
                 dir={resolvedDir}
                 id="stage_id"
+                invalid={Boolean(error)}
                 value={typeof value === "string" ? value : ""}
                 onChange={(val) => onChange(field.id, val)}
                 options={stages.map((s) => ({
@@ -234,12 +246,16 @@ export function ConfiguredDealFields({
                 type="number"
                 step="0.01"
                 min="0"
+                aria-invalid={Boolean(error) || undefined}
                 value={numVal}
                 onChange={(e) => {
                   const raw = e.target.value
                   onChange(field.id, raw === "" ? undefined : Number(raw))
                 }}
-                className="h-10 bg-background border-border focus:ring-1 focus:ring-primary focus:border-primary transition-all rounded-xs"
+                className={cn(
+                  "h-10 bg-background border-border focus:ring-1 focus:ring-primary focus:border-primary transition-all rounded-xs",
+                  error && "border-destructive focus:ring-destructive focus:border-destructive"
+                )}
               />
             </FormField>
           )
@@ -251,6 +267,7 @@ export function ConfiguredDealFields({
               <DatePicker
                 aria-label={label}
                 dir={resolvedDir}
+                invalid={Boolean(error)}
                 locale={language === "ar" ? arSA : undefined}
                 value={typeof value === "string" ? value : ""}
                 onChange={(next) => onChange(field.id, next)}
@@ -266,6 +283,7 @@ export function ConfiguredDealFields({
                 language={language}
                 dir={resolvedDir}
                 id="owner_id"
+                invalid={Boolean(error)}
                 value={typeof value === "string" ? value : ""}
                 onChange={(val) => onChange(field.id, val)}
                 options={owners.map((m) => ({ value: m.id, label: m.label }))}
@@ -285,7 +303,11 @@ export function ConfiguredDealFields({
               >
                 <SelectTrigger
                   id="deal_type"
-                  className="w-full h-10 ps-3 pe-8 bg-background border border-border rounded-xs text-[13px] text-foreground appearance-none focus:outline-none focus:ring-1 focus:ring-primary focus:border-primary cursor-pointer"
+                  aria-invalid={Boolean(error) || undefined}
+                  className={cn(
+                    "w-full h-10 ps-3 pe-8 bg-background border border-border rounded-xs text-[13px] text-foreground appearance-none focus:outline-none focus:ring-1 focus:ring-primary focus:border-primary cursor-pointer",
+                    error && "border-destructive focus:ring-destructive focus:border-destructive"
+                  )}
                 >
                   <SelectValue placeholder=" " />
                 </SelectTrigger>
@@ -311,7 +333,11 @@ export function ConfiguredDealFields({
               >
                 <SelectTrigger
                   id="priority"
-                  className="w-full h-10 ps-3 pe-8 bg-background border border-border rounded-xs text-[13px] text-foreground appearance-none focus:outline-none focus:ring-1 focus:ring-primary focus:border-primary cursor-pointer"
+                  aria-invalid={Boolean(error) || undefined}
+                  className={cn(
+                    "w-full h-10 ps-3 pe-8 bg-background border border-border rounded-xs text-[13px] text-foreground appearance-none focus:outline-none focus:ring-1 focus:ring-primary focus:border-primary cursor-pointer",
+                    error && "border-destructive focus:ring-destructive focus:border-destructive"
+                  )}
                 >
                   <SelectValue placeholder=" " />
                 </SelectTrigger>

@@ -97,6 +97,8 @@ export interface Contact {
   last_name: string | null
   email?: string
   phone?: string
+  job_title?: string | null
+  version?: string
   company_id?: string | null
   owner_id?: string
   lifecycle_stage: string | null
@@ -246,6 +248,8 @@ export interface Company {
   custom_fields?: Record<string, unknown>
   created_at: string
   updated_at: string
+  /** Opaque concurrency tag of the row as read; sent quoted as If-Match on edit and delete. */
+  version?: string
   owner?: Profile
   notes?: Note[]
   activities?: Activity[]
@@ -911,6 +915,18 @@ export interface ServiceError {
   status?: number
   /** The machine code from the problem body (`invalid_filter`, `version_conflict`, …). */
   code?: string
+  /** Facts the server attached to the failure, such as the Property rule a value broke. */
+  details?: ServiceErrorDetails
+}
+
+/** A broken Property rule: `rule` names it (`min_chars`, `unique`, `required`, …) for the property `label`. */
+export interface ServiceErrorDetails {
+  rule?: string
+  property?: string
+  label?: string
+  limit?: number
+  /** The property's own invalid-value message, as its administrator wrote it. */
+  message?: string
 }
 
 export interface ServiceResponse<T> {

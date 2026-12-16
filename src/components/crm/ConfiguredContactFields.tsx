@@ -17,6 +17,7 @@ import {
   OwnerSelectField,
 } from "@/components/crm/ConfiguredLayoutCommonFields"
 import { applicationText, codeLabel, displayDir, displayText } from "@/lib/application-i18n"
+import { cn } from "@/lib/utils"
 import { LEAD_STATUS_OPTIONS } from "@/lib/crm-constants"
 import type { Profile } from "@/lib/types/crm"
 import type { FormLayoutField } from "@/services/form-layouts"
@@ -68,6 +69,7 @@ export function ConfiguredContactFields({
               <Input
                 id="first_name"
                 ref={firstNameInputRef}
+                aria-invalid={Boolean(error) || undefined}
                 value={typeof value === "string" ? value : ""}
                 placeholder={displayText({ language }, "e.g. John")}
                 onChange={(e) => onChange(field.id, e.target.value)}
@@ -114,7 +116,12 @@ export function ConfiguredContactFields({
                 value={strVal}
                 onValueChange={(next) => onChange(field.id, next)}
               >
-                <SelectTrigger id="lead_status" dir={resolvedDir}>
+                <SelectTrigger
+                  id="lead_status"
+                  dir={resolvedDir}
+                  aria-invalid={Boolean(error) || undefined}
+                  className={cn(error && "border-destructive focus:ring-destructive/20")}
+                >
                   <SelectValue placeholder={applicationText(language, "Select status")} />
                 </SelectTrigger>
                 <SelectContent dir={resolvedDir}>
@@ -140,7 +147,12 @@ export function ConfiguredContactFields({
                 value={strVal || "__none__"}
                 onValueChange={(next) => onChange(field.id, next === "__none__" ? "" : next)}
               >
-                <SelectTrigger id="marketing_status" dir={resolvedDir}>
+                <SelectTrigger
+                  id="marketing_status"
+                  dir={resolvedDir}
+                  aria-invalid={Boolean(error) || undefined}
+                  className={cn(error && "border-destructive focus:ring-destructive/20")}
+                >
                   <SelectValue placeholder={applicationText(language, "Select marketing status")} />
                 </SelectTrigger>
                 <SelectContent dir={resolvedDir}>
@@ -166,7 +178,12 @@ export function ConfiguredContactFields({
                 value={strVal}
                 onValueChange={(next) => onChange(field.id, next)}
               >
-                <SelectTrigger id="legal_basis" dir={resolvedDir}>
+                <SelectTrigger
+                  id="legal_basis"
+                  dir={resolvedDir}
+                  aria-invalid={Boolean(error) || undefined}
+                  className={cn(error && "border-destructive focus:ring-destructive/20")}
+                >
                   <SelectValue placeholder={applicationText(language, "Select legal basis")} />
                 </SelectTrigger>
                 <SelectContent dir={resolvedDir}>

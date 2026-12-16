@@ -90,15 +90,37 @@ function GeneralSettingsSection({
   const [defaultTrialDays, setDefaultTrialDays] = React.useState(settings.default_trial_days)
   const [defaultPlanCode, setDefaultPlanCode] = React.useState<TenantPlan>(settings.default_plan_code)
   const [saving, setSaving] = React.useState(false)
+  const [errors, setErrors] = React.useState<{
+    platformName?: string
+    supportEmail?: string
+    defaultTrialDays?: string
+  }>({})
 
   const handleSave = async () => {
+    const nextErrors: typeof errors = {}
+    const trimmedName = platformName.trim()
+    const trimmedEmail = supportEmail.trim()
+    const trialDays = Number(defaultTrialDays)
+
+    if (!trimmedName) {
+      nextErrors.platformName = superAdminText(language, "settings.validation.platformNameRequired")
+    }
+    if (!trimmedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+      nextErrors.supportEmail = superAdminText(language, "settings.validation.supportEmailInvalid")
+    }
+    if (!Number.isFinite(trialDays) || trialDays < 1 || trialDays > 90) {
+      nextErrors.defaultTrialDays = superAdminText(language, "settings.validation.trialDaysRange")
+    }
+    setErrors(nextErrors)
+    if (Object.keys(nextErrors).length > 0) return
+
     setSaving(true)
     try {
       const updated = await superAdminSettingsService.updateGeneral(
         {
-          platform_name: platformName.trim(),
-          support_email: supportEmail.trim(),
-          default_trial_days: Number(defaultTrialDays) || 14,
+          platform_name: trimmedName,
+          support_email: trimmedEmail,
+          default_trial_days: trialDays,
           default_plan_code: defaultPlanCode,
         },
         settings.version
@@ -130,30 +152,60 @@ function GeneralSettingsSection({
       </CardHeader>
       <CardContent className="space-y-4">
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <FormField label={superAdminText(language, "settings.platformName")}>
+          <FormField
+            label={superAdminText(language, "settings.platformName")}
+            required
+            error={errors.platformName}
+          >
             <Input
+              aria-invalid={Boolean(errors.platformName)}
               value={platformName}
-              onChange={(e) => setPlatformName(e.target.value)}
-              className="h-8 text-[13px]"
+              onChange={(e) => {
+                setPlatformName(e.target.value)
+                setErrors((prev) => ({ ...prev, platformName: undefined }))
+              }}
+              className={`h-8 text-[13px] ${
+                errors.platformName ? "border-destructive focus-visible:ring-destructive" : ""
+              }`}
             />
           </FormField>
-          <FormField label={superAdminText(language, "settings.supportEmail")}>
+          <FormField
+            label={superAdminText(language, "settings.supportEmail")}
+            required
+            error={errors.supportEmail}
+          >
             <Input
               type="email"
               dir="ltr"
+              aria-invalid={Boolean(errors.supportEmail)}
               value={supportEmail}
-              onChange={(e) => setSupportEmail(e.target.value)}
-              className="h-8 text-[13px]"
+              onChange={(e) => {
+                setSupportEmail(e.target.value)
+                setErrors((prev) => ({ ...prev, supportEmail: undefined }))
+              }}
+              className={`h-8 text-[13px] ${
+                errors.supportEmail ? "border-destructive focus-visible:ring-destructive" : ""
+              }`}
             />
           </FormField>
-          <FormField label={superAdminText(language, "settings.defaultTrialDays")}>
+          <FormField
+            label={superAdminText(language, "settings.defaultTrialDays")}
+            required
+            error={errors.defaultTrialDays}
+          >
             <Input
               type="number"
               min={1}
               max={90}
+              aria-invalid={Boolean(errors.defaultTrialDays)}
               value={defaultTrialDays}
-              onChange={(e) => setDefaultTrialDays(Number(e.target.value))}
-              className="h-8 text-[13px]"
+              onChange={(e) => {
+                setDefaultTrialDays(Number(e.target.value))
+                setErrors((prev) => ({ ...prev, defaultTrialDays: undefined }))
+              }}
+              className={`h-8 text-[13px] ${
+                errors.defaultTrialDays ? "border-destructive focus-visible:ring-destructive" : ""
+              }`}
             />
           </FormField>
           <FormField label={superAdminText(language, "settings.defaultPlan")}>
@@ -209,16 +261,31 @@ function EmailTemplatesSection({
   const [subject, setSubject] = React.useState("")
   const [body, setBody] = React.useState("")
   const [saving, setSaving] = React.useState(false)
+  const [templateErrors, setTemplateErrors] = React.useState<{
+    subject?: string
+    body?: string
+  }>({})
 
   const handleEdit = (template: PlatformEmailTemplateDto) => {
     setEditing(template)
     setSubject(template.subject)
     setBody(template.body)
+    setTemplateErrors({})
     setEditOpen(true)
   }
 
   const handleSave = async () => {
     if (!editing) return
+    const nextErrors: typeof templateErrors = {}
+    if (!subject.trim()) {
+      nextErrors.subject = superAdminText(language, "settings.validation.subjectRequired")
+    }
+    if (!body.trim()) {
+      nextErrors.body = superAdminText(language, "settings.validation.bodyRequired")
+    }
+    setTemplateErrors(nextErrors)
+    if (Object.keys(nextErrors).length > 0) return
+
     setSaving(true)
     try {
       const updated = await superAdminSettingsService.updateEmailTemplate(
@@ -300,20 +367,40 @@ function EmailTemplatesSection({
               </DialogTitle>
             </DialogHeader>
             <div className="space-y-4 py-2">
-              <FormField label={superAdminText(language, "settings.subject")}>
+              <FormField
+                label={superAdminText(language, "settings.subject")}
+                required
+                error={templateErrors.subject}
+              >
                 <Input
+                  aria-invalid={Boolean(templateErrors.subject)}
                   value={subject}
-                  onChange={(e) => setSubject(e.target.value)}
-                  className="h-8 text-[13px]"
+                  onChange={(e) => {
+                    setSubject(e.target.value)
+                    setTemplateErrors((prev) => ({ ...prev, subject: undefined }))
+                  }}
+                  className={`h-8 text-[13px] ${
+                    templateErrors.subject ? "border-destructive focus-visible:ring-destructive" : ""
+                  }`}
                 />
               </FormField>
               <div className="space-y-2">
-                <FormField label={superAdminText(language, "settings.body")}>
+                <FormField
+                  label={superAdminText(language, "settings.body")}
+                  required
+                  error={templateErrors.body}
+                >
                   <Textarea
+                    aria-invalid={Boolean(templateErrors.body)}
                     value={body}
-                    onChange={(e) => setBody(e.target.value)}
+                    onChange={(e) => {
+                      setBody(e.target.value)
+                      setTemplateErrors((prev) => ({ ...prev, body: undefined }))
+                    }}
                     rows={8}
-                    className="text-[13px] font-mono resize-y"
+                    className={`text-[13px] font-mono resize-y ${
+                      templateErrors.body ? "border-destructive focus-visible:ring-destructive" : ""
+                    }`}
                   />
                 </FormField>
                 {editing && editing.placeholders.length > 0 && (
@@ -340,7 +427,7 @@ function EmailTemplatesSection({
                 size="sm"
                 className="h-8 text-[12px] font-bold"
                 onClick={handleSave}
-                disabled={saving || !subject.trim()}
+                disabled={saving}
               >
                 {saving
                   ? superAdminText(language, "common.saving")
@@ -369,6 +456,7 @@ function ApiKeysSection({
 }) {
   const [createOpen, setCreateOpen] = React.useState(false)
   const [newKeyName, setNewKeyName] = React.useState("")
+  const [keyNameError, setKeyNameError] = React.useState<string | undefined>(undefined)
   const [fullKey, setFullKey] = React.useState<string | null>(null)
   const [copied, setCopied] = React.useState(false)
   const [creating, setCreating] = React.useState(false)
@@ -378,7 +466,11 @@ function ApiKeysSection({
   const [revoking, setRevoking] = React.useState(false)
 
   const handleGenerate = async () => {
-    if (!newKeyName.trim()) return
+    if (!newKeyName.trim()) {
+      setKeyNameError(superAdminText(language, "settings.validation.keyNameRequired"))
+      return
+    }
+    setKeyNameError(undefined)
     setCreating(true)
     try {
       const result = await superAdminSettingsService.createApiKey(newKeyName.trim())
@@ -560,14 +652,24 @@ function ApiKeysSection({
             ) : (
               <>
                 <div className="space-y-2 py-2">
-                  <FormField label={superAdminText(language, "settings.keyName")}>
+                  <FormField
+                    label={superAdminText(language, "settings.keyName")}
+                    required
+                    error={keyNameError}
+                  >
                     <Input
+                      aria-invalid={Boolean(keyNameError)}
                       value={newKeyName}
-                      onChange={(e) => setNewKeyName(e.target.value)}
+                      onChange={(e) => {
+                        setNewKeyName(e.target.value)
+                        setKeyNameError(undefined)
+                      }}
                       placeholder={superAdminText(language, "settings.keyNamePlaceholder")}
-                      className="h-8 text-[13px]"
+                      className={`h-8 text-[13px] ${
+                        keyNameError ? "border-destructive focus-visible:ring-destructive" : ""
+                      }`}
                       onKeyDown={(e) => {
-                        if (e.key === "Enter" && newKeyName.trim()) {
+                        if (e.key === "Enter") {
                           void handleGenerate()
                         }
                       }}
@@ -588,7 +690,7 @@ function ApiKeysSection({
                     size="sm"
                     className="h-8 text-[12px] font-bold"
                     onClick={handleGenerate}
-                    disabled={creating || !newKeyName.trim()}
+                    disabled={creating}
                   >
                     {creating
                       ? superAdminText(language, "common.saving")
@@ -652,8 +754,19 @@ function WebhooksSection({
   const [addOpen, setAddOpen] = React.useState(false)
   const [webhookUrl, setWebhookUrl] = React.useState("")
   const [selectedEvents, setSelectedEvents] = React.useState<string[]>([])
+  const [webhookErrors, setWebhookErrors] = React.useState<{
+    url?: string
+    events?: string
+  }>({})
   const [creating, setCreating] = React.useState(false)
   const [togglingId, setTogglingId] = React.useState<string | null>(null)
+  // The PATCH response carries the webhook's new version. Keep it until the refreshed overview
+  // catches up, so a delete right after a toggle does not send the superseded If-Match (412).
+  const [updatedWebhooks, setUpdatedWebhooks] = React.useState<Record<string, PlatformWebhookDto>>({})
+  const rows = webhooks.map((w) => {
+    const updated = updatedWebhooks[w.id]
+    return updated && Date.parse(updated.updated_at) > Date.parse(w.updated_at) ? updated : w
+  })
 
   const [deleteTarget, setDeleteTarget] = React.useState<PlatformWebhookDto | null>(null)
   const [deleteOpen, setDeleteOpen] = React.useState(false)
@@ -663,20 +776,39 @@ function WebhooksSection({
     setSelectedEvents((prev) =>
       prev.includes(event) ? prev.filter((e) => e !== event) : [...prev, event]
     )
+    setWebhookErrors((prev) => ({ ...prev, events: undefined }))
   }
 
   const handleAdd = async () => {
-    if (!webhookUrl.trim() || selectedEvents.length === 0) return
+    const nextErrors: typeof webhookErrors = {}
+    const trimmedUrl = webhookUrl.trim()
+    let validHttpsUrl = false
+    try {
+      const parsed = new URL(trimmedUrl)
+      validHttpsUrl = parsed.protocol === "https:" && Boolean(parsed.hostname)
+    } catch {
+      validHttpsUrl = false
+    }
+    if (!validHttpsUrl) {
+      nextErrors.url = superAdminText(language, "settings.validation.webhookUrlHttps")
+    }
+    if (selectedEvents.length === 0) {
+      nextErrors.events = superAdminText(language, "settings.validation.webhookEventsRequired")
+    }
+    setWebhookErrors(nextErrors)
+    if (Object.keys(nextErrors).length > 0) return
+
     setCreating(true)
     try {
       await superAdminSettingsService.createWebhook({
-        endpoint_url: webhookUrl.trim(),
+        endpoint_url: trimmedUrl,
         events: selectedEvents,
       })
       toast.success(superAdminText(language, "settings.webhookCreatedToast"))
       setAddOpen(false)
       setWebhookUrl("")
       setSelectedEvents([])
+      setWebhookErrors({})
       onRefresh()
     } catch (err) {
       const se = fromThrown(err, superAdminText(language, "common.saveFailed"))
@@ -694,6 +826,7 @@ function WebhooksSection({
         { is_active: !webhook.is_active },
         webhook.version
       )
+      setUpdatedWebhooks((prev) => ({ ...prev, [updated.id]: updated }))
       toast.success(
         updated.is_active
           ? superAdminText(language, "settings.webhookEnabledToast")
@@ -754,13 +887,13 @@ function WebhooksSection({
         </div>
       </CardHeader>
       <CardContent>
-        {webhooks.length === 0 ? (
+        {rows.length === 0 ? (
           <p className="py-6 text-center text-xs text-muted-foreground">
             {superAdminText(language, "common.noResults")}
           </p>
         ) : (
           <div className="space-y-0">
-            {webhooks.map((w) => (
+            {rows.map((w) => (
               <div
                 key={w.id}
                 className="flex items-center justify-between gap-4 py-3 border-b border-border last:border-b-0"
@@ -798,6 +931,7 @@ function WebhooksSection({
                     variant="ghost"
                     size="sm"
                     className="h-7 px-2 text-[12px] text-status-danger hover:text-status-danger/80 hover:bg-badge-danger-bg"
+                    disabled={togglingId === w.id}
                     onClick={() => {
                       setDeleteTarget(w)
                       setDeleteOpen(true)
@@ -812,20 +946,36 @@ function WebhooksSection({
         )}
 
         {/* Add Webhook Dialog */}
-        <Dialog open={addOpen} onOpenChange={setAddOpen}>
+        <Dialog
+          open={addOpen}
+          onOpenChange={(open) => {
+            if (!open) setWebhookErrors({})
+            setAddOpen(open)
+          }}
+        >
           <DialogContent className="sm:max-w-md" dir={dir}>
             <DialogHeader>
               <DialogTitle>{superAdminText(language, "settings.addWebhook")}</DialogTitle>
             </DialogHeader>
             <div className="space-y-4 py-2">
               <div className="space-y-1.5">
-                <FormField label={superAdminText(language, "settings.endpointUrl")}>
+                <FormField
+                  label={superAdminText(language, "settings.endpointUrl")}
+                  required
+                  error={webhookErrors.url}
+                >
                   <Input
                     dir="ltr"
+                    aria-invalid={Boolean(webhookErrors.url)}
                     value={webhookUrl}
-                    onChange={(e) => setWebhookUrl(e.target.value)}
+                    onChange={(e) => {
+                      setWebhookUrl(e.target.value)
+                      setWebhookErrors((prev) => ({ ...prev, url: undefined }))
+                    }}
                     placeholder={superAdminText(language, "settings.endpointUrlPlaceholder")}
-                    className="h-8 text-[13px] font-mono"
+                    className={`h-8 text-[13px] font-mono ${
+                      webhookErrors.url ? "border-destructive focus-visible:ring-destructive" : ""
+                    }`}
                   />
                 </FormField>
                 <p className="text-[11px] text-muted-foreground">
@@ -833,8 +983,16 @@ function WebhooksSection({
                 </p>
               </div>
               <div className="space-y-2">
-                <FormField label={superAdminText(language, "settings.events")}>
-                  <div className="space-y-2">
+                <FormField
+                  label={superAdminText(language, "settings.events")}
+                  required
+                  error={webhookErrors.events}
+                >
+                  <div
+                    className={`space-y-2 rounded-md p-2 ${
+                      webhookErrors.events ? "border border-destructive bg-destructive/5" : ""
+                    }`}
+                  >
                     {availableEvents.map((event) => (
                       <label
                         key={event}
@@ -870,7 +1028,7 @@ function WebhooksSection({
                 size="sm"
                 className="h-8 text-[12px] font-bold"
                 onClick={handleAdd}
-                disabled={creating || !webhookUrl.trim() || selectedEvents.length === 0}
+                disabled={creating}
               >
                 {creating
                   ? superAdminText(language, "common.saving")

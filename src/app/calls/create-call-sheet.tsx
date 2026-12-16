@@ -44,6 +44,24 @@ interface LinkedOption {
   label: string
 }
 
+const PHONE_REGEX = /^[+\d\s().-]{3,60}$/
+
+function isValidHttpUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw)
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:'
+  } catch {
+    return false
+  }
+}
+
+interface CallFormErrors {
+  call_at?: string
+  duration_seconds?: string
+  phone_number?: string
+  recording_url?: string
+}
+
 export function CreateCallSheet({
   open,
   onOpenChange,
@@ -79,6 +97,7 @@ export function CreateCallSheet({
   const [companies, setCompanies] = React.useState<LinkedOption[]>([])
   const [deals, setDeals] = React.useState<LinkedOption[]>([])
   const [tickets, setTickets] = React.useState<LinkedOption[]>([])
+  const [fieldErrors, setFieldErrors] = React.useState<CallFormErrors>({})
   const [isSaving, setIsSaving] = React.useState(false)
 
   React.useEffect(() => {
@@ -152,22 +171,50 @@ export function CreateCallSheet({
     setCompanyId(defaultCompanyId || 'none')
     setDealId(defaultDealId || 'none')
     setTicketId(defaultTicketId || 'none')
+    setFieldErrors({})
   }, [defaultOwnerId, user?.profileId, defaultContactId, defaultCompanyId, defaultDealId, defaultTicketId])
 
   const submitCall = async (addAnother = false) => {
+    const nextErrors: CallFormErrors = {}
+    const isoCallAt = pickerCallDateTimeToIso(callAt)
+    if (!callAt.trim() || !isoCallAt || Number.isNaN(Date.parse(isoCallAt))) {
+      nextErrors.call_at = text('Enter a valid call date & time')
+    }
+
+    const trimmedDuration = durationSeconds.trim()
+    let parsedDuration: number | undefined
+    if (trimmedDuration !== '') {
+      const num = Number(trimmedDuration)
+      if (!Number.isFinite(num) || num < 0 || num > 86400) {
+        nextErrors.duration_seconds = text('Duration must be between 0 and 86,400 seconds')
+      } else {
+        parsedDuration = num
+      }
+    }
+
+    const trimmedPhone = phoneNumber.trim()
+    if (trimmedPhone && !PHONE_REGEX.test(trimmedPhone)) {
+      nextErrors.phone_number = text('Enter a valid phone number')
+    }
+
+    const trimmedRecordingUrl = recordingUrl.trim()
+    if (trimmedRecordingUrl && !isValidHttpUrl(trimmedRecordingUrl)) {
+      nextErrors.recording_url = text('Enter a valid recording URL (http:// or https://)')
+    }
+
+    setFieldErrors(nextErrors)
+    if (Object.keys(nextErrors).length > 0) return
+
     setIsSaving(true)
     try {
-      const trimmedDuration = durationSeconds.trim()
-      const parsedDuration = trimmedDuration !== '' ? Number(trimmedDuration) : undefined
       const res = await callsService.create({
         title: title.trim() || undefined,
         call_direction: direction,
         call_outcome: outcome || null,
-        call_at: pickerCallDateTimeToIso(callAt),
-        duration_seconds:
-          parsedDuration !== undefined && Number.isFinite(parsedDuration) ? parsedDuration : undefined,
-        phone_number: phoneNumber.trim() || null,
-        recording_url: recordingUrl.trim() || null,
+        call_at: isoCallAt,
+        duration_seconds: parsedDuration,
+        phone_number: trimmedPhone || null,
+        recording_url: trimmedRecordingUrl || null,
         description: description.trim() || null,
         owner_id: ownerId && ownerId !== 'unassigned' ? ownerId : null,
         contact_id: contactId !== 'none' ? contactId : null,
@@ -216,6 +263,7 @@ export function CreateCallSheet({
             e.preventDefault()
             void submitCall(false)
           }}
+          noValidate
           className="flex-1 flex flex-col min-h-0 overflow-hidden"
         >
           <div className="flex-1 min-h-0 overflow-y-auto p-6 space-y-5 crm-scrollbar">
@@ -263,53 +311,74 @@ export function CreateCallSheet({
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <FormField label={text('Call date & time')}>
+              <FormField label={text('Call date & time')} error={fieldErrors.call_at}>
                 <DateTimePicker
                   dir={dir}
                   value={callAt}
-                  onChange={setCallAt}
+                  onChange={(val) => {
+                    setCallAt(val)
+                    if (fieldErrors.call_at) setFieldErrors((prev) => ({ ...prev, call_at: undefined }))
+                  }}
                   dateLabel={text('Call date & time')}
                   timeLabel={text('Activity date')}
                 />
               </FormField>
 
-              <FormField label={text('Duration (seconds)')}>
+              <FormField label={text('Duration (seconds)')} error={fieldErrors.duration_seconds}>
                 <Input
                   name="duration_seconds"
                   type="number"
                   min={0}
                   max={86400}
                   dir="ltr"
+                  aria-invalid={Boolean(fieldErrors.duration_seconds) || undefined}
                   placeholder="120"
                   value={durationSeconds}
-                  onChange={(e) => setDurationSeconds(e.target.value)}
+                  onChange={(e) => {
+                    setDurationSeconds(e.target.value)
+                    if (fieldErrors.duration_seconds) {
+                      setFieldErrors((prev) => ({ ...prev, duration_seconds: undefined }))
+                    }
+                  }}
                   className="h-10 text-start"
                 />
               </FormField>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <FormField label={text('Phone number')}>
+              <FormField label={text('Phone number')} error={fieldErrors.phone_number}>
                 <Input
                   name="phone_number"
                   type="tel"
                   dir="ltr"
+                  aria-invalid={Boolean(fieldErrors.phone_number) || undefined}
                   placeholder="+1 555 0100"
                   value={phoneNumber}
-                  onChange={(e) => setPhoneNumber(e.target.value)}
+                  onChange={(e) => {
+                    setPhoneNumber(e.target.value)
+                    if (fieldErrors.phone_number) {
+                      setFieldErrors((prev) => ({ ...prev, phone_number: undefined }))
+                    }
+                  }}
                   maxLength={60}
                   className="h-10 text-start"
                 />
               </FormField>
 
-              <FormField label={text('Recording URL')}>
+              <FormField label={text('Recording URL')} error={fieldErrors.recording_url}>
                 <Input
                   name="recording_url"
                   type="url"
                   dir="ltr"
+                  aria-invalid={Boolean(fieldErrors.recording_url) || undefined}
                   placeholder="https://..."
                   value={recordingUrl}
-                  onChange={(e) => setRecordingUrl(e.target.value)}
+                  onChange={(e) => {
+                    setRecordingUrl(e.target.value)
+                    if (fieldErrors.recording_url) {
+                      setFieldErrors((prev) => ({ ...prev, recording_url: undefined }))
+                    }
+                  }}
                   className="h-10 text-start"
                 />
               </FormField>

@@ -1,5 +1,5 @@
 import { applicationText } from '@/lib/application-i18n'
-import type { ServiceError } from '@/lib/types/crm'
+import type { ServiceError, ServiceErrorDetails } from '@/lib/types/crm'
 
 /** Problem codes this module can say in Arabic. Anything else falls back to a neutral sentence. */
 const CODE_KEYS: Record<string, string> = {
@@ -19,6 +19,7 @@ const CODE_KEYS: Record<string, string> = {
   version_conflict: 'error.version_conflict',
   version_required: 'error.version_required',
   record_in_use: 'error.record_in_use',
+  value_not_unique: 'error.value_not_unique',
   sku_exists: 'error.sku_exists',
   invalid_currency: 'error.invalid_currency',
   product_not_found: 'error.not_found',
@@ -68,9 +69,51 @@ const CODE_KEYS: Record<string, string> = {
   precondition_required: 'error.precondition_required',
   precondition_failed: 'error.precondition_failed',
   super_admin_mock_unavailable: 'error.super_admin_mock_unavailable',
+  invalid_company_name: 'error.invalid_company_name',
+  invalid_admin_name: 'error.invalid_admin_name',
+  invalid_admin_email: 'error.invalid_admin_email',
+  invalid_admin_phone: 'error.invalid_admin_phone',
+  invalid_password: 'error.invalid_password',
+  owner_account_rejected: 'error.owner_account_rejected',
+  owner_inactive: 'error.owner_inactive',
+  invalid_status: 'error.invalid_status',
+  trial_end_date_required: 'error.trial_end_date_required',
+  invalid_user_limit: 'error.invalid_user_limit',
+  invalid_price: 'error.invalid_price',
+  terms_not_accepted: 'error.terms_not_accepted',
 }
 
 /** Statuses without a code still describe the class of failure. A code wins when both exist. */
+/** Property rules the server can name in `details.rule`, worded in Arabic around the property's label. */
+const RULE_KEYS: Record<string, string> = {
+  min_chars: 'error.rule.min_chars',
+  max_chars: 'error.rule.max_chars',
+  numbers_only: 'error.rule.numbers_only',
+  no_symbols: 'error.rule.no_symbols',
+  no_spaces: 'error.rule.no_spaces',
+  no_edge_spaces: 'error.rule.no_edge_spaces',
+  uppercase: 'error.rule.uppercase',
+  lowercase: 'error.rule.lowercase',
+  title_case: 'error.rule.title_case',
+  pattern: 'error.rule.pattern',
+  pattern_timeout: 'error.rule.pattern_timeout',
+  pattern_invalid: 'error.rule.pattern_invalid',
+  nothing_allowed: 'error.rule.nothing_allowed',
+  required: 'error.rule.required',
+  unique: 'error.rule.unique',
+}
+
+/**
+ * Arabic for a broken Property rule. A pattern's own invalid-value message is the administrator's
+ * words and is shown as written.
+ */
+function ruleText(details: ServiceErrorDetails | undefined): string | null {
+  if (!details?.rule || !details.label) return null
+  if (details.rule === 'pattern' && details.message) return details.message
+  const key = RULE_KEYS[details.rule]
+  return key ? applicationText('ar', key, { label: details.label, limit: details.limit ?? '' }) : null
+}
+
 const STATUS_KEYS: Record<number, string> = {
   400: 'error.invalid_request',
   401: 'error.unauthorized',
@@ -100,6 +143,8 @@ export function serviceErrorText(
 ): string | null {
   if (!error) return null
   if (language !== 'ar') return error.message || fallback || 'The request could not be completed.'
+  const rule = ruleText(error.details)
+  if (rule) return rule
   const key = (error.code ? CODE_KEYS[error.code] : undefined)
     ?? (error.status !== undefined ? STATUS_KEYS[error.status] : undefined)
     ?? 'error.unknown'
@@ -113,13 +158,15 @@ export function serviceErrorText(
 export function toServiceError(
   message: string | null | undefined,
   status?: number,
-  code?: string
+  code?: string,
+  details?: ServiceErrorDetails
 ): ServiceError | null {
   if (!message) return null
   return {
     message,
     ...(status !== undefined ? { status } : {}),
     ...(code !== undefined ? { code } : {}),
+    ...(details !== undefined ? { details } : {}),
   }
 }
 

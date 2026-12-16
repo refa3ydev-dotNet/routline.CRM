@@ -18,13 +18,45 @@ const state = vi.hoisted(() => ({
   ],
   properties: [] as PropertyFromDB[],
   list: vi.fn(),
+  /** The member's stored table preference (C5); empty is "nothing saved yet". */
+  tablePreferences: {} as Record<string, unknown>,
   columns: [] as ColumnDef<Company>[],
   filters: [] as GenericActiveFilter[],
+  realtime: null as null | {
+    workspaceId: string | null
+    resources: string[]
+    onChange: (update: { resources: string[]; resync: boolean }) => void
+    onStatus?: (status: "connecting" | "connected" | "reconnecting" | "disconnected" | "revoked") => void
+  },
+  editing: null as null | ((editing: boolean) => void),
+  scopes: { companies: "all", exports: "all" } as Record<string, string>,
+  exportFile: vi.fn(),
+  exportClick: undefined as undefined | (() => void),
+  bulkExport: undefined as undefined | (() => void),
+  exportSheet: null as null | {
+    formats?: string[]; totalCount: number; filteredCount: number; selectedCount: number
+    onExport: (format: "csv" | "xlsx" | "pdf", columns: string[], scope: "all" | "filtered" | "selected") => Promise<boolean | void> | boolean | void
+  },
 }))
 vi.mock("next/navigation", () => ({ useRouter: () => ({ replace: vi.fn() }) }))
+// The page's contract with the hook is what it watches and what it does on a notice; the socket
+// itself is covered by the hook's own tests.
+vi.mock("@/hooks/use-realtime-records", () => ({
+  useRealtimeRecords: (options: NonNullable<typeof state.realtime>) => { state.realtime = options },
+}))
 vi.mock("next/dynamic", () => ({ default: () => () => null }))
 vi.mock("@/hooks/use-auth", () => ({
   useAuth: () => ({ workspaceId: "workspace", userRole: "owner", user: { id: "user" }, loading: false }),
+}))
+// Export is a grant of its own; reading companies alone must not offer it.
+vi.mock("@/hooks/use-effective-permissions", () => ({ useEffectivePermissions: () => ({
+  loaded: true,
+  scopeOf: (resource: string, action: string) =>
+    (resource === "companies" && action === "view") || (resource === "exports" && action === "use")
+      ? state.scopes[resource] ?? "none" : "none",
+}) }))
+vi.mock("@/components/crm/ExportSlideOver", () => ({
+  ExportSlideOver: (props: NonNullable<typeof state.exportSheet>) => { state.exportSheet = props; return null },
 }))
 vi.mock("@/hooks/use-permissions", () => ({ usePermissions: () => ({ canCreate: true, canEdit: true }) }))
 vi.mock("@/hooks/use-properties", () => ({ useProperties: () => ({ properties: state.properties }) }))
@@ -36,11 +68,13 @@ vi.mock("@/hooks/use-lifecycle-stages", () => ({ useLifecycleStages: () => ({
   ],
   error: null, loading: false,
 }) }))
-vi.mock("@/hooks/use-panel-cards", () => ({ usePanelCards: () => ({
-  tableSettings: { pagination: 25 }, saveTableSettings: vi.fn(),
-}) }))
+vi.mock("@/services/table-preferences", () => ({ tablePreferencesService: {
+  get: async () => ({ object_type: "companies", settings: state.tablePreferences, version: null, updated_at: null }),
+  save: async (_type: string, settings: Record<string, unknown>) => ({ object_type: "companies", settings, version: "AAAAAAAAAAE=", updated_at: null }),
+} }))
 vi.mock("@/services/companies", () => ({ companiesService: {
   getAll: state.list,
+  export: state.exportFile,
   // The catalog only narrows what the page is willing to send; these fields exist on the server.
   getFilterFields: async () => ({ data: {
     fields: ['name', 'city', 'industry', 'created_at', 'lifecycle_stage'].map(key => ({
@@ -52,9 +86,10 @@ vi.mock("@/services/companies", () => ({ companiesService: {
 } }))
 vi.mock("@/services/auth", () => ({ authService: { listProfiles: async () => ({ data: state.owners }) } }))
 vi.mock("@/components/crm/CrmFilterBar", () => ({ CrmFilterBar: (props: {
-  activeFilters: GenericActiveFilter[]; onAdvancedFilterClick: () => void
+  activeFilters: GenericActiveFilter[]; onAdvancedFilterClick: () => void; onExportClick?: () => void
 }) => {
   state.filters = props.activeFilters
+  state.exportClick = props.onExportClick
   return <button data-open-filters onClick={props.onAdvancedFilterClick}>Filters</button>
 } }))
 vi.mock("@/components/crm/CrmTabs", () => ({ CrmTabs: () => null }))
@@ -65,14 +100,19 @@ vi.mock("@/components/crm/CrmPageLayout", () => ({
 }))
 vi.mock("@/components/crm/CrmDataTable", () => ({ CrmDataTable: (props: {
   data: Company[]; columns: ColumnDef<Company>[]; onToggleOne: (id: string) => void
+  onEditingChange?: (editing: boolean) => void
 }) => {
   state.columns = props.columns
+  state.editing = props.onEditingChange ?? null
   return <div>{props.data.map(row =>
     <button key={row.id} data-row={row.id} onClick={() => props.onToggleOne(row.id)}>{row.name}</button>
   )}</div>
 } }))
 vi.mock("@/components/crm/BulkActionToolbar", () => ({
-  BulkActionToolbar: ({ count }: { count: number }) => <output data-bulk-count>{count}</output>,
+  BulkActionToolbar: ({ count, onExport }: { count: number; onExport?: () => void }) => {
+    state.bulkExport = onExport
+    return <output data-bulk-count>{count}</output>
+  },
 }))
 
 import CompaniesPage from "./page"
@@ -82,6 +122,7 @@ import { CrmFilterSidebar } from "@/components/crm/CrmFilterSidebar"
 let dispose: (() => Promise<void>) | undefined
 beforeEach(() => {
   localStorage.clear()
+  state.tablePreferences = {}
   Object.defineProperty(window, "matchMedia", { configurable: true, value: () => ({
     matches: false, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {},
   }) })
@@ -96,6 +137,13 @@ afterEach(async () => {
   state.properties = []
   state.columns = []
   state.filters = []
+  state.realtime = null
+  state.editing = null
+  state.scopes = { companies: "all", exports: "all" }
+  state.exportFile.mockReset()
+  state.exportClick = undefined
+  state.bulkExport = undefined
+  state.exportSheet = null
   localStorage.clear()
 })
 
@@ -147,7 +195,8 @@ it("sends the summary selection as a query and retires the selection it hides", 
 
 it("disables unsupported property sorting while keeping supported columns sortable", async () => {
   state.properties = [{ name: "score", label: "Score", field_type: "number" } as PropertyFromDB]
-  localStorage.setItem("crm_company_visible_columns", JSON.stringify(["select", "name", "score", "owner", "size", "lifecycle_stage"]))
+  // The member's stored columns (server table preference), not a browser key.
+  state.tablePreferences = { columns: ["select", "name", "score", "owner", "size", "lifecycle_stage"] }
   await page()
   const table = createTable({
     data: state.rows, columns: state.columns, state: {}, onStateChange() {},
@@ -283,3 +332,136 @@ it("retains the Sidebar string-option contract used by other CRM pages", async (
   expect(toggle).toHaveBeenCalledExactlyOnceWith("industry", "Software")
 })
 
+
+it("re-reads the same query quietly on a Companies notice and retires a row deleted elsewhere", async () => {
+  const container = await page()
+  expect(state.realtime?.workspaceId).toBe("workspace")
+  expect(state.realtime?.resources).toEqual(["companies"])
+  await act(async () => (container.querySelector("[data-row=A]") as HTMLButtonElement).click())
+  expect(container.querySelector("[data-bulk-count]")?.textContent).toBe("1")
+
+  const calls = state.list.mock.calls.length
+  const sent = state.list.mock.calls.at(-1)?.[0]
+  let answer!: (value: unknown) => void
+  state.list.mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
+  await act(async () => state.realtime!.onChange({ resources: ["companies"], resync: false }))
+  // The notice carries no rows: the page asks the server the same authorized question again.
+  expect(state.list.mock.calls.length).toBe(calls + 1)
+  expect(state.list.mock.calls.at(-1)?.[0]).toEqual(sent)
+  // While that re-read is in flight the rows and the selection stay; no skeleton replaces them.
+  expect(container.querySelector("[data-row=A]")).not.toBeNull()
+  expect(container.querySelector("[data-bulk-count]")?.textContent).toBe("1")
+
+  const remaining = state.rows.filter(row => row.id !== "A")
+  await act(async () => answer({
+    data: remaining, error: null,
+    meta: { page: 1, limit: 25, total: 1, counts: { all: 1, mine: 1, new_today: 1 }, workspaceTotal: 1, viewTotal: 1 },
+  }))
+  await vi.waitFor(() => expect(container.querySelector("[data-row=A]")).toBeNull())
+  expect(container.querySelector("[data-row=B]")).not.toBeNull()
+  expect(container.querySelector("[data-bulk-count]")).toBeNull()
+})
+
+it("ignores other resources and re-reads after a resubscription or a revoke", async () => {
+  await page()
+  const calls = state.list.mock.calls.length
+  await act(async () => state.realtime!.onChange({ resources: ["contacts"], resync: false }))
+  expect(state.list.mock.calls.length).toBe(calls)
+  await act(async () => state.realtime!.onChange({ resources: [], resync: true }))
+  await vi.waitFor(() => expect(state.list.mock.calls.length).toBe(calls + 1))
+})
+
+it("still shows the loading state for a query change that follows a notice", async () => {
+  const container = await page()
+  const calls = state.list.mock.calls.length
+  await act(async () => state.realtime!.onChange({ resources: ["companies"], resync: false }))
+  await vi.waitFor(() => expect(state.list.mock.calls.length).toBe(calls + 1))
+  await vi.waitFor(() => expect(container.querySelector("[data-row=A]")).not.toBeNull())
+
+  state.list.mockImplementationOnce(() => new Promise(() => {}))
+  const owner = state.filters.find(filter => filter.id === "owner")!
+  await act(async () => owner.onChange(["member-A"]))
+  expect(state.list.mock.calls.at(-1)?.[0].ownerIds).toEqual(["member-A"])
+  expect(container.querySelector("[data-row=A]")).toBeNull()
+})
+
+it("holds a notice while a cell is being edited and applies it when the edit ends", async () => {
+  const container = await page()
+  await act(async () => state.realtime!.onStatus?.("connected"))
+  const calls = state.list.mock.calls.length
+  await act(async () => state.editing!(true))
+  await act(async () => state.realtime!.onChange({ resources: ["companies"], resync: false }))
+  // The table addresses the open editor by row index, so the rows under it must not change.
+  expect(state.list.mock.calls.length).toBe(calls)
+  expect(container.textContent).toContain("Updates available. Close the editor or preview to refresh.")
+  await act(async () => state.editing!(false))
+  await vi.waitFor(() => expect(state.list.mock.calls.length).toBe(calls + 1))
+  expect(container.textContent).not.toContain("Updates available")
+})
+
+it("clears rows and selection when live access is revoked, even during an edit", async () => {
+  const container = await page()
+  await act(async () => (container.querySelector("[data-row=A]") as HTMLButtonElement).click())
+  await act(async () => state.editing!(true))
+  const calls = state.list.mock.calls.length
+  state.list.mockImplementationOnce(() => new Promise(() => {}))
+  await act(async () => state.realtime!.onStatus?.("revoked"))
+  await act(async () => state.realtime!.onChange({ resources: ["companies"], resync: true }))
+  expect(container.querySelector("[data-row=A]")).toBeNull()
+  expect(container.querySelector("[data-bulk-count]")).toBeNull()
+  expect(container.textContent).toContain("Live access changed. Reloading authorized data.")
+  await vi.waitFor(() => expect(state.list.mock.calls.length).toBe(calls + 1))
+})
+
+it("offers export only to a reader who also holds exports:use", async () => {
+  state.scopes = { companies: "all", exports: "none" }
+  const container = await page()
+  await act(async () => (container.querySelector("[data-row=A]") as HTMLButtonElement).click())
+  expect(state.exportClick).toBeUndefined()
+  expect(state.bulkExport).toBeUndefined()
+  await dispose?.()
+  state.scopes = { companies: "own", exports: "all" }
+  const allowed = await page()
+  await act(async () => (allowed.querySelector("[data-row=A]") as HTMLButtonElement).click())
+  expect(state.exportClick).toBeTypeOf("function")
+  expect(state.bulkExport).toBeTypeOf("function")
+})
+
+it("exports the list's own query from the server and saves the file it returns", async () => {
+  const saved: Blob[] = []
+  Object.defineProperty(URL, "createObjectURL", { configurable: true, value: (blob: Blob) => { saved.push(blob); return "blob:file" } })
+  Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: () => {} })
+  const container = await page()
+  const summary = [...container.querySelectorAll("button")].find(button => button.textContent?.includes("no industry"))!
+  await act(async () => summary.click())
+  await vi.waitFor(() => expect(container.querySelector("[data-row=A]")).toBeNull())
+  // The sheet counts the whole query and workspace, not the rows on this page.
+  expect(state.exportSheet).toMatchObject({ formats: ["csv", "xlsx"], totalCount: 2, filteredCount: 1 })
+  state.exportFile.mockResolvedValue({ data: {
+    file_name: "companies_2026-12-15.xlsx", content_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    content_base64: btoa("PK\u0003\u0004"), count: 1,
+  }, error: null })
+  let result: unknown
+  await act(async () => { result = await state.exportSheet!.onExport("xlsx", ["name", "industry"], "filtered") })
+  expect(result).toBe(true)
+  const [query, options] = state.exportFile.mock.calls[0]
+  expect(query).toMatchObject({ summary: "no_industry", sortBy: state.list.mock.calls.at(-1)?.[0].sortBy })
+  expect(query).not.toHaveProperty("page")
+  expect(options).toMatchObject({ scope: "filtered", format: "xlsx", columns: ["name", "industry"], headerLanguage: "en" })
+  expect(options.ids).toBeUndefined()
+  expect(saved[0].type).toBe("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+  expect(new Uint8Array(await saved[0].arrayBuffer())).toEqual(new Uint8Array([0x50, 0x4b, 3, 4]))
+})
+
+it("sends the selected ids, refuses an empty selection and keeps the sheet open on a refused export", async () => {
+  const container = await page()
+  let result: unknown
+  await act(async () => { result = await state.exportSheet!.onExport("csv", ["name"], "selected") })
+  expect(result).toBe(false)
+  expect(state.exportFile).not.toHaveBeenCalled()
+  await act(async () => (container.querySelector("[data-row=B]") as HTMLButtonElement).click())
+  state.exportFile.mockResolvedValue({ data: null, error: { message: "This action is not permitted.", code: "permission_denied" } })
+  await act(async () => { result = await state.exportSheet!.onExport("csv", ["name"], "selected") })
+  expect(result).toBe(false)
+  expect(state.exportFile.mock.calls[0][1]).toMatchObject({ scope: "selected", ids: ["B"], format: "csv" })
+})

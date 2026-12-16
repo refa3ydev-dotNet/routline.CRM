@@ -79,6 +79,7 @@ async function registerTestAccount(page: Page, label: string) {
           first_name: 'Test',
           last_name: label,
           workspace_name: workspaceName,
+          accepted_terms: true,
         }),
       })
       return { status: regRes.status, ok: regRes.ok }
@@ -93,8 +94,9 @@ async function registerTestAccount(page: Page, label: string) {
   await page.locator('input[type="password"]').fill(password)
   await page.getByRole('button', { name: 'Sign in', exact: true }).click()
 
-  // Wait until login succeeds and transitions to session verification
-  await expect(page.getByRole('status')).toContainText('Checking session', { timeout: 20000 })
+  // Wait until login succeeds and the app leaves /login. "Checking session…" is shown only for the
+  // moment before the redirect, so waiting for it raced the redirect and missed it.
+  await page.waitForURL((url) => !url.pathname.startsWith('/login'), { timeout: 30000 })
 
   // Navigate directly to /documents
   await page.goto('/documents', { waitUntil: 'domcontentloaded' })

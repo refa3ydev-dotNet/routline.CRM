@@ -29,6 +29,8 @@ export interface PlatformUserDto {
   workspaces: PlatformUserWorkspaceDto[]
   created_at: string
   last_seen_at: string | null
+  terms_accepted_at?: string | null
+  terms_version?: string | null
 }
 
 export interface PlatformUserListParams {

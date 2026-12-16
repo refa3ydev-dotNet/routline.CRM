@@ -162,7 +162,6 @@ export function TaskEditorSheet({
     }
   }
 
-  const titleVal = String(values.title ?? "").trim()
   const now = new Date()
   const locale = language === "ar" ? "ar-EG-u-nu-latn" : "en-GB"
   const dateStr = now.toLocaleDateString(locale, {
@@ -198,7 +197,7 @@ export function TaskEditorSheet({
           <Button
             type="button"
             onClick={() => void handleSave()}
-            disabled={!titleVal || layout.loading || Boolean(layout.loadError) || saving}
+            disabled={layout.loading || Boolean(layout.loadError) || saving}
             className="bg-teal-600 hover:bg-teal-700 text-white rounded-lg px-5"
           >
             {saving ? text("Saving...") : text("Create")}

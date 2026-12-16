@@ -286,11 +286,30 @@ export default function SupportPage() {
     }
   }
 
+  const [ticketErrors, setTicketErrors] = React.useState<{
+    workspaceId?: string
+    subject?: string
+    description?: string
+  }>({})
+  const [broadcastErrors, setBroadcastErrors] = React.useState<{
+    title?: string
+    message?: string
+  }>({})
+
   const handleCreateTicket = async () => {
-    if (!newWorkspaceId || !newSubject.trim() || !newDescription.trim()) {
-      toast.error(superAdminText(language, "support.broadcast.fillAllFields"))
-      return
+    const nextErrors: typeof ticketErrors = {}
+    if (!newWorkspaceId) {
+      nextErrors.workspaceId = superAdminText(language, "support.validation.tenantRequired")
     }
+    if (!newSubject.trim()) {
+      nextErrors.subject = superAdminText(language, "support.validation.subjectRequired")
+    }
+    if (!newDescription.trim()) {
+      nextErrors.description = superAdminText(language, "support.validation.descriptionRequired")
+    }
+    setTicketErrors(nextErrors)
+    if (Object.keys(nextErrors).length > 0) return
+
     setCreatingTicket(true)
     try {
       await superAdminSupportService.createTicket({
@@ -304,6 +323,7 @@ export default function SupportPage() {
       setNewSubject("")
       setNewDescription("")
       setNewPriority("medium")
+      setTicketErrors({})
       setTicketPage(1)
       setReloadTick((t) => t + 1)
     } catch (err) {
@@ -315,10 +335,16 @@ export default function SupportPage() {
   }
 
   const handleBroadcast = async () => {
-    if (!bcTitle.trim() || !bcMessage.trim()) {
-      toast.error(superAdminText(language, "support.broadcast.fillAllFields"))
-      return
+    const nextErrors: typeof broadcastErrors = {}
+    if (!bcTitle.trim()) {
+      nextErrors.title = superAdminText(language, "support.validation.broadcastTitleRequired")
     }
+    if (!bcMessage.trim()) {
+      nextErrors.message = superAdminText(language, "support.validation.broadcastMessageRequired")
+    }
+    setBroadcastErrors(nextErrors)
+    if (Object.keys(nextErrors).length > 0) return
+
     setSendingBroadcast(true)
     try {
       await superAdminSupportService.createBroadcast({
@@ -330,6 +356,7 @@ export default function SupportPage() {
       setBcTitle("")
       setBcMessage("")
       setBcAudience("all_tenants")
+      setBroadcastErrors({})
       setBroadcastOpen(false)
       setBroadcastPage(1)
       setReloadTick((t) => t + 1)
@@ -460,7 +487,10 @@ export default function SupportPage() {
                     setTicketPage(1)
                   }}
                 >
-                  <SelectTrigger className="h-8 w-[150px] text-xs">
+                  <SelectTrigger
+                    aria-label={superAdminText(language, "support.col.status")}
+                    className="h-8 w-[150px] text-xs"
+                  >
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent dir={dir}>
@@ -478,7 +508,10 @@ export default function SupportPage() {
                     setTicketPage(1)
                   }}
                 >
-                  <SelectTrigger className="h-8 w-[140px] text-xs">
+                  <SelectTrigger
+                    aria-label={superAdminText(language, "support.col.priority")}
+                    className="h-8 w-[140px] text-xs"
+                  >
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent dir={dir}>
@@ -701,19 +734,37 @@ export default function SupportPage() {
       </div>
 
       {/* Create Ticket Dialog */}
-      <Dialog open={createTicketOpen} onOpenChange={setCreateTicketOpen}>
+      <Dialog
+        open={createTicketOpen}
+        onOpenChange={(open) => {
+          if (!open) setTicketErrors({})
+          setCreateTicketOpen(open)
+        }}
+      >
         <DialogContent className="sm:max-w-md" dir={dir}>
           <DialogHeader>
             <DialogTitle>{superAdminText(language, "support.createTicket")}</DialogTitle>
           </DialogHeader>
           <div className="space-y-4">
-            <FormField label={superAdminText(language, "support.dialog.tenant")}>
+            <FormField
+              label={superAdminText(language, "support.dialog.tenant")}
+              required
+              error={ticketErrors.workspaceId}
+            >
               <Select
                 value={newWorkspaceId}
-                onValueChange={setNewWorkspaceId}
+                onValueChange={(v) => {
+                  setNewWorkspaceId(v)
+                  setTicketErrors((prev) => ({ ...prev, workspaceId: undefined }))
+                }}
                 disabled={loadingTenants}
               >
-                <SelectTrigger className="h-9 text-[13px]">
+                <SelectTrigger
+                  aria-invalid={Boolean(ticketErrors.workspaceId)}
+                  className={`h-9 text-[13px] ${
+                    ticketErrors.workspaceId ? "border-destructive focus:ring-destructive" : ""
+                  }`}
+                >
                   <SelectValue
                     placeholder={
                       loadingTenants
@@ -731,19 +782,39 @@ export default function SupportPage() {
                 </SelectContent>
               </Select>
             </FormField>
-            <FormField label={superAdminText(language, "support.dialog.subject")}>
+            <FormField
+              label={superAdminText(language, "support.dialog.subject")}
+              required
+              error={ticketErrors.subject}
+            >
               <Input
+                aria-invalid={Boolean(ticketErrors.subject)}
                 value={newSubject}
-                onChange={(e) => setNewSubject(e.target.value)}
-                className="h-9 text-[13px]"
+                onChange={(e) => {
+                  setNewSubject(e.target.value)
+                  setTicketErrors((prev) => ({ ...prev, subject: undefined }))
+                }}
+                className={`h-9 text-[13px] ${
+                  ticketErrors.subject ? "border-destructive focus-visible:ring-destructive" : ""
+                }`}
               />
             </FormField>
-            <FormField label={superAdminText(language, "support.dialog.description")}>
+            <FormField
+              label={superAdminText(language, "support.dialog.description")}
+              required
+              error={ticketErrors.description}
+            >
               <Textarea
+                aria-invalid={Boolean(ticketErrors.description)}
                 value={newDescription}
-                onChange={(e) => setNewDescription(e.target.value)}
+                onChange={(e) => {
+                  setNewDescription(e.target.value)
+                  setTicketErrors((prev) => ({ ...prev, description: undefined }))
+                }}
                 rows={4}
-                className="text-[13px]"
+                className={`text-[13px] ${
+                  ticketErrors.description ? "border-destructive focus-visible:ring-destructive" : ""
+                }`}
               />
             </FormField>
             <FormField label={superAdminText(language, "support.dialog.priority")}>
@@ -777,7 +848,7 @@ export default function SupportPage() {
               size="sm"
               className="h-8 text-[12px] font-bold"
               onClick={handleCreateTicket}
-              disabled={creatingTicket || !newWorkspaceId || !newSubject.trim() || !newDescription.trim()}
+              disabled={creatingTicket}
             >
               {creatingTicket
                 ? superAdminText(language, "common.saving")
@@ -788,27 +859,53 @@ export default function SupportPage() {
       </Dialog>
 
       {/* New Broadcast Dialog */}
-      <Dialog open={broadcastOpen} onOpenChange={setBroadcastOpen}>
+      <Dialog
+        open={broadcastOpen}
+        onOpenChange={(open) => {
+          if (!open) setBroadcastErrors({})
+          setBroadcastOpen(open)
+        }}
+      >
         <DialogContent className="sm:max-w-md" dir={dir}>
           <DialogHeader>
             <DialogTitle>{superAdminText(language, "support.broadcast.dialogTitle")}</DialogTitle>
           </DialogHeader>
           <div className="space-y-4">
-            <FormField label={superAdminText(language, "support.broadcast.titleLabel")}>
+            <FormField
+              label={superAdminText(language, "support.broadcast.titleLabel")}
+              required
+              error={broadcastErrors.title}
+            >
               <Input
+                aria-invalid={Boolean(broadcastErrors.title)}
                 value={bcTitle}
-                onChange={(e) => setBcTitle(e.target.value)}
+                onChange={(e) => {
+                  setBcTitle(e.target.value)
+                  setBroadcastErrors((prev) => ({ ...prev, title: undefined }))
+                }}
                 placeholder={superAdminText(language, "support.broadcast.titlePlaceholder")}
-                className="h-9 text-[13px]"
+                className={`h-9 text-[13px] ${
+                  broadcastErrors.title ? "border-destructive focus-visible:ring-destructive" : ""
+                }`}
               />
             </FormField>
-            <FormField label={superAdminText(language, "support.broadcast.messageLabel")}>
+            <FormField
+              label={superAdminText(language, "support.broadcast.messageLabel")}
+              required
+              error={broadcastErrors.message}
+            >
               <Textarea
+                aria-invalid={Boolean(broadcastErrors.message)}
                 value={bcMessage}
-                onChange={(e) => setBcMessage(e.target.value)}
+                onChange={(e) => {
+                  setBcMessage(e.target.value)
+                  setBroadcastErrors((prev) => ({ ...prev, message: undefined }))
+                }}
                 placeholder={superAdminText(language, "support.broadcast.messagePlaceholder")}
                 rows={4}
-                className="text-[13px]"
+                className={`text-[13px] ${
+                  broadcastErrors.message ? "border-destructive focus-visible:ring-destructive" : ""
+                }`}
               />
             </FormField>
             <FormField label={superAdminText(language, "support.broadcast.audienceLabel")}>
@@ -847,7 +944,7 @@ export default function SupportPage() {
               size="sm"
               className="h-8 text-[12px] font-bold"
               onClick={handleBroadcast}
-              disabled={sendingBroadcast || !bcTitle.trim() || !bcMessage.trim()}
+              disabled={sendingBroadcast}
             >
               {sendingBroadcast
                 ? superAdminText(language, "common.saving")

@@ -50,6 +50,7 @@ async function registerTestAccount(page: Page, label: string) {
           first_name: 'Feed',
           last_name: label,
           workspace_name: workspaceName,
+          accepted_terms: true,
         }),
       })
       return { status: regRes.status, body: await regRes.text() }

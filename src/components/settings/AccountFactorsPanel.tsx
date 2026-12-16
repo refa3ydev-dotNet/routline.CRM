@@ -13,6 +13,13 @@ import { useSettingsLanguage } from '@/components/settings/SettingsLanguageProvi
 import { settingsFill, type SettingsKey } from '@/lib/settings-i18n'
 
 type Action = 'setup' | 'disable' | 'regenerate' | 'register' | 'remove'
+
+interface FactorFieldErrors {
+  password?: string
+  code?: string
+  name?: string
+}
+
 export function AccountFactorsPanel({ onSignedOut, disabled }: { onSignedOut: (message: string) => void; disabled: boolean }) {
   const { t, dir } = useSettingsLanguage()
   const [data, setData] = useState<AccountFactors | null>(null)
@@ -29,6 +36,7 @@ export function AccountFactorsPanel({ onSignedOut, disabled }: { onSignedOut: (m
   const [codes, setCodes] = useState<string[]>([])
   const [savedCodes, setSavedCodes] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [fieldErrors, setFieldErrors] = useState<FactorFieldErrors>({})
   const [busy, setBusy] = useState(false)
   const [capable, setCapable] = useState(false)
   useEffect(() => {
@@ -50,9 +58,9 @@ export function AccountFactorsPanel({ onSignedOut, disabled }: { onSignedOut: (m
     return () => { active = false }
   }, [setup, t])
   const open = (next: Action, passkey: PasskeyInfo | null = null) => {
-    setAction(next); setTarget(passkey); setPassword(''); setCode(''); setRecovery(false); setSetup(null); setQr(''); setError(null)
+    setAction(next); setTarget(passkey); setPassword(''); setCode(''); setRecovery(false); setSetup(null); setQr(''); setError(null); setFieldErrors({})
   }
-  const close = () => { setAction(null); setPassword(''); setCode(''); setSetup(null); setQr(''); setError(null) }
+  const close = () => { setAction(null); setPassword(''); setCode(''); setSetup(null); setQr(''); setError(null); setFieldErrors({}) }
   const showCodes = (values: string[]) => { setCodes(values); setSavedCodes(false); close() }
   const download = () => {
     const url = URL.createObjectURL(new Blob(['Rootline CRM recovery codes — use each code once.\n\n' + codes.join('\n')], { type: 'text/plain' }))
@@ -60,17 +68,44 @@ export function AccountFactorsPanel({ onSignedOut, disabled }: { onSignedOut: (m
   }
   const submit = async (event: React.FormEvent) => {
     event.preventDefault()
-    if (busy) return
+    if (busy || !data) return
+
+    const nextErrors: FactorFieldErrors = {}
+    const trimmedCode = code.trim()
+
+    if (setup) {
+      if (!trimmedCode) nextErrors.code = t('factors.validation.codeRequired')
+      else if (!/^\d{6}$/.test(trimmedCode)) nextErrors.code = t('factors.validation.codeSixDigits')
+    } else {
+      if (!password) nextErrors.password = t('factors.validation.passwordRequired')
+      if (data.two_factor_enabled) {
+        if (!trimmedCode) {
+          nextErrors.code = recovery ? t('factors.validation.recoveryRequired') : t('factors.validation.codeRequired')
+        } else if (!recovery && !/^\d{6}$/.test(trimmedCode)) {
+          nextErrors.code = t('factors.validation.codeSixDigits')
+        }
+      }
+      if (action === 'register' && !name.trim()) {
+        nextErrors.name = t('factors.validation.passkeyNameRequired')
+      }
+    }
+
+    setFieldErrors(nextErrors)
+    if (Object.keys(nextErrors).length > 0) {
+      setError(null)
+      return
+    }
+
     setBusy(true); setError(null)
-    const proof = { current_password: password, code, recovery }
+    const proof = { current_password: password, code: trimmedCode, recovery }
     try {
       if (action === 'setup' && !setup) {
         const result = await accountFactorsService.setup(proof)
         if (result.error || !result.data) throw new Error(result.error || t('factors.setupStartFailed'))
-        setSetup(result.data.data); setPassword(''); setCode(''); return
+        setSetup(result.data.data); setPassword(''); setCode(''); setFieldErrors({}); return
       }
       if (action === 'setup' && setup) {
-        const result = await accountFactorsService.enable(setup.challenge_token, code)
+        const result = await accountFactorsService.enable(setup.challenge_token, trimmedCode)
         if (result.error || !result.data) throw new Error(result.error || t('factors.enableFailed'))
         showCodes(result.data.data.recovery_codes); return
       }
@@ -80,7 +115,7 @@ export function AccountFactorsPanel({ onSignedOut, disabled }: { onSignedOut: (m
         showCodes(result.data.data.recovery_codes); return
       }
       const result = action === 'disable' ? await accountFactorsService.disable(proof) :
-        action === 'remove' && target ? await accountFactorsService.remove(target.id, proof) : await accountFactorsService.register(name, proof)
+        action === 'remove' && target ? await accountFactorsService.remove(target.id, proof) : await accountFactorsService.register(name.trim(), proof)
       if (result.error) throw new Error(result.error)
       close(); onSignedOut(t('factors.securityUpdated'))
     } catch (failure) {
@@ -118,7 +153,7 @@ export function AccountFactorsPanel({ onSignedOut, disabled }: { onSignedOut: (m
       </CardContent></Card>
 
     <Dialog open={!!action} onOpenChange={value => { if (!value && !busy) close() }}>
-      <DialogContent dir={dir} className="max-w-md"><form onSubmit={submit} className="space-y-4">
+      <DialogContent dir={dir} className="max-w-md"><form onSubmit={submit} noValidate className="space-y-4">
         <DialogHeader><DialogTitle>{action ? t(titles[action]) : t('factors.dialogFallbackTitle')}</DialogTitle><DialogDescription>
           {setup ? t('factors.setupDesc') : t('factors.confirmDesc')}
         </DialogDescription></DialogHeader>
@@ -126,14 +161,86 @@ export function AccountFactorsPanel({ onSignedOut, disabled }: { onSignedOut: (m
           {setup ? <>
             {qr && <Image src={qr} width={220} height={220} alt={t('factors.qrAlt')} unoptimized className="mx-auto" />}
             <div><Label htmlFor="authenticator-key">{t('factors.setupKey')}</Label><Input id="authenticator-key" readOnly value={setup.shared_key} className="font-mono" /></div>
-            <Label htmlFor="setup-code">{t('factors.authCode')}</Label><Input id="setup-code" autoComplete="one-time-code" inputMode="numeric" required maxLength={8} value={code} onChange={e => setCode(e.target.value)} />
+            <div className="space-y-1.5">
+              <Label htmlFor="setup-code">
+                {t('factors.authCode')} <span className="text-destructive">*</span>
+              </Label>
+              <Input
+                id="setup-code"
+                autoComplete="one-time-code"
+                inputMode="numeric"
+                maxLength={8}
+                aria-invalid={Boolean(fieldErrors.code) || undefined}
+                value={code}
+                onChange={e => {
+                  setCode(e.target.value)
+                  if (fieldErrors.code) setFieldErrors(prev => ({ ...prev, code: undefined }))
+                }}
+              />
+              {fieldErrors.code && (
+                <p role="alert" className="text-xs text-destructive">{fieldErrors.code}</p>
+              )}
+            </div>
           </> : <>
-            <div className="space-y-2"><Label htmlFor="factor-password">{t('factors.currentPassword')}</Label><Input id="factor-password" type="password" autoComplete="current-password" required maxLength={128} value={password} onChange={e => setPassword(e.target.value)} /></div>
-            {data.two_factor_enabled && <div className="space-y-2"><Label htmlFor="factor-code">{recovery ? t('factors.recoveryCode') : t('factors.authCode')}</Label>
-              <Input id="factor-code" required autoComplete="one-time-code" maxLength={128} value={code} onChange={e => setCode(e.target.value)} />
-              <button type="button" className="text-xs underline" onClick={() => { setRecovery(!recovery); setCode('') }}>{recovery ? t('factors.useApp') : t('factors.useRecovery')}</button>
+            <div className="space-y-1.5">
+              <Label htmlFor="factor-password">
+                {t('factors.currentPassword')} <span className="text-destructive">*</span>
+              </Label>
+              <Input
+                id="factor-password"
+                type="password"
+                autoComplete="current-password"
+                maxLength={128}
+                aria-invalid={Boolean(fieldErrors.password) || undefined}
+                value={password}
+                onChange={e => {
+                  setPassword(e.target.value)
+                  if (fieldErrors.password) setFieldErrors(prev => ({ ...prev, password: undefined }))
+                }}
+              />
+              {fieldErrors.password && (
+                <p role="alert" className="text-xs text-destructive">{fieldErrors.password}</p>
+              )}
+            </div>
+            {data.two_factor_enabled && <div className="space-y-1.5">
+              <Label htmlFor="factor-code">
+                {recovery ? t('factors.recoveryCode') : t('factors.authCode')} <span className="text-destructive">*</span>
+              </Label>
+              <Input
+                id="factor-code"
+                autoComplete="one-time-code"
+                inputMode={recovery ? 'text' : 'numeric'}
+                maxLength={128}
+                aria-invalid={Boolean(fieldErrors.code) || undefined}
+                value={code}
+                onChange={e => {
+                  setCode(e.target.value)
+                  if (fieldErrors.code) setFieldErrors(prev => ({ ...prev, code: undefined }))
+                }}
+              />
+              {fieldErrors.code && (
+                <p role="alert" className="text-xs text-destructive">{fieldErrors.code}</p>
+              )}
+              <button type="button" className="text-xs underline" onClick={() => { setRecovery(!recovery); setCode(''); setFieldErrors(prev => ({ ...prev, code: undefined })) }}>{recovery ? t('factors.useApp') : t('factors.useRecovery')}</button>
             </div>}
-            {action === 'register' && <div className="space-y-2"><Label htmlFor="passkey-name">{t('factors.passkeyName')}</Label><Input id="passkey-name" required maxLength={100} value={name} onChange={e => setName(e.target.value)} /></div>}
+            {action === 'register' && <div className="space-y-1.5">
+              <Label htmlFor="passkey-name">
+                {t('factors.passkeyName')} <span className="text-destructive">*</span>
+              </Label>
+              <Input
+                id="passkey-name"
+                maxLength={100}
+                aria-invalid={Boolean(fieldErrors.name) || undefined}
+                value={name}
+                onChange={e => {
+                  setName(e.target.value)
+                  if (fieldErrors.name) setFieldErrors(prev => ({ ...prev, name: undefined }))
+                }}
+              />
+              {fieldErrors.name && (
+                <p role="alert" className="text-xs text-destructive">{fieldErrors.name}</p>
+              )}
+            </div>}
             {action === 'remove' && <p className="text-sm">{settingsFill(t('factors.removeConfirm'), { name: target?.name ?? '' })}</p>}
             {action === 'regenerate' && <p className="text-sm">{t('factors.regenerateConfirm')}</p>}
           </>}

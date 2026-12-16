@@ -3,6 +3,95 @@ import type { FormLayoutField } from "@/services/form-layouts"
 const BOOLEAN_TYPES = new Set(["checkbox", "single_checkbox"])
 const NUMBER_TYPES = new Set(["number", "currency", "percent", "score"])
 const TEXT_LIST_TYPES = new Set(["text_list", "multiple_checkboxes"])
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/
+
+export type LayoutFieldFormatErrorKind =
+  | "invalid_email"
+  | "invalid_url"
+  | "invalid_number"
+  | "negative_number"
+  | "invalid_percent"
+
+function isValidUrlValue(raw: string): boolean {
+  const trimmed = raw.trim()
+  if (!trimmed || /\s/.test(trimmed)) return false
+  const candidate = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`
+  try {
+    const parsed = new URL(candidate)
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false
+    return parsed.hostname.includes(".") && !parsed.hostname.startsWith(".") && !parsed.hostname.endsWith(".")
+  } catch {
+    return false
+  }
+}
+
+export function validateLayoutFieldFormat(
+  field: FormLayoutField,
+  value: unknown
+): LayoutFieldFormatErrorKind | null {
+  if (field.supported === false) return null
+  const type = field.field_type || field.type || "text"
+  if (!isFormFieldValuePresent(value, type)) return null
+
+  if (type === "email" || field.id === "email") {
+    if (typeof value !== "string" || !EMAIL_REGEX.test(value.trim())) {
+      return "invalid_email"
+    }
+    return null
+  }
+
+  if (type === "url") {
+    if (typeof value !== "string" || !isValidUrlValue(value)) {
+      return "invalid_url"
+    }
+    return null
+  }
+
+  // The system "currency" field (Deals, Orders, Products) is the ISO currency-code
+  // picker ("USD"). The catalog gives it the "currency" field type, which elsewhere
+  // means a money amount, so it must not be checked as a number.
+  if (field.id === "currency" && field.storage_kind === "system") {
+    return null
+  }
+
+  if (NUMBER_TYPES.has(type)) {
+    const num = typeof value === "number" ? value : Number(String(value).trim())
+    if (!Number.isFinite(num)) {
+      return "invalid_number"
+    }
+    if (type === "percent" && (num < 0 || num > 100)) {
+      return "invalid_percent"
+    }
+    if (
+      (type === "currency" ||
+        field.id === "amount" ||
+        field.id === "price" ||
+        field.id === "unit_price") &&
+      num < 0
+    ) {
+      return "negative_number"
+    }
+  }
+
+  return null
+}
+
+export function validateLayoutFields(
+  fields: FormLayoutField[],
+  getValue: (field: FormLayoutField) => unknown,
+  formatRequiredError: (field: FormLayoutField) => string,
+  formatFormatError: (field: FormLayoutField, kind: LayoutFieldFormatErrorKind) => string
+): Record<string, string> {
+  const errors = validateRequiredLayoutFields(fields, getValue, formatRequiredError)
+  for (const field of fields) {
+    if (errors[field.id]) continue
+    const kind = validateLayoutFieldFormat(field, getValue(field))
+    if (kind) {
+      errors[field.id] = formatFormatError(field, kind)
+    }
+  }
+  return errors
+}
 
 export function isFormFieldValuePresent(value: unknown, fieldType?: string): boolean {
   if (value === undefined || value === null) return false

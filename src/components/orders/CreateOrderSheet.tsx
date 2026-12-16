@@ -26,6 +26,7 @@ import { displayDir, displayText } from '@/lib/application-i18n'
 import { ORDER_STAGE_OPTIONS, ORDER_STATUS_OPTIONS } from '@/lib/field-configs/orders'
 import { estimateOrderPreview, formatOrderMoney } from '@/lib/order-format'
 import { serviceErrorText } from '@/lib/service-error'
+import { cn } from '@/lib/utils'
 import { accountDefaultsService } from '@/services/account-defaults'
 import { authService } from '@/services/auth'
 import { companiesService } from '@/services/companies'
@@ -46,6 +47,14 @@ interface DraftLineItem {
   unit_price: number
   discount_percent: number
   tax_rate: number
+}
+
+interface DraftLineItemErrors {
+  name?: string
+  quantity?: string
+  unit_price?: string
+  discount_percent?: string
+  tax_rate?: string
 }
 
 interface CreateOrderSheetProps {
@@ -93,6 +102,7 @@ export function CreateOrderSheet({
     setValues,
     setFieldValue,
     fieldErrors,
+    setFieldErrors,
     submitError,
     setSubmitError,
     resetFormState,
@@ -111,6 +121,7 @@ export function CreateOrderSheet({
 
   const [loading, setLoading] = React.useState(false)
   const [lineItems, setLineItems] = React.useState<DraftLineItem[]>([emptyLine()])
+  const [lineItemErrors, setLineItemErrors] = React.useState<Record<number, DraftLineItemErrors>>({})
   const [currencies, setCurrencies] = React.useState<CurrencyCatalogItem[]>([])
   const [products, setProducts] = React.useState<Product[]>([])
   const [contacts, setContacts] = React.useState<Array<{ id: string; label: string }>>([])
@@ -199,10 +210,27 @@ export function CreateOrderSheet({
   )
 
   const addLine = () => setLineItems((prev) => [...prev, emptyLine()])
-  const removeLine = (index: number) => setLineItems((prev) => prev.filter((_, idx) => idx !== index))
+  const removeLine = (index: number) => {
+    setLineItems((prev) => prev.filter((_, idx) => idx !== index))
+    setLineItemErrors({})
+  }
 
   const updateLine = (index: number, patch: Partial<DraftLineItem>) => {
     setLineItems((prev) => prev.map((row, idx) => (idx === index ? { ...row, ...patch } : row)))
+    setLineItemErrors((prev) => {
+      const existing = prev[index]
+      if (!existing) return prev
+      const nextRow: DraftLineItemErrors = { ...existing }
+      for (const key of Object.keys(patch)) {
+        if (key in nextRow) {
+          delete nextRow[key as keyof DraftLineItemErrors]
+        }
+      }
+      const copy = { ...prev }
+      if (Object.keys(nextRow).length === 0) delete copy[index]
+      else copy[index] = nextRow
+      return copy
+    })
   }
 
   const handleProductPick = (index: number, productId: string) => {
@@ -233,6 +261,7 @@ export function CreateOrderSheet({
       deal_id: defaultDealId,
     })
     setLineItems([emptyLine()])
+    setLineItemErrors({})
   }
 
   const getFieldValueForSubmit = (field: FormLayoutField): unknown => {
@@ -260,19 +289,63 @@ export function CreateOrderSheet({
     if (!workspaceId || layout.loading || layout.loadError) return
 
     const ok = validateFields((field) => formatRequiredLayoutFieldError('order', field, language))
-    if (!ok) {
-      if (!String(values.title ?? '').trim()) {
-        toast.error(text('Order name is required'))
-      }
-      return
+    const extraErrors: Record<string, string> = {}
+    const parsedDiscount = values.discount === undefined || values.discount === '' ? 0 : Number(values.discount)
+    if (!Number.isFinite(parsedDiscount) || parsedDiscount < 0) {
+      extraErrors.discount = text('Order discount must be 0 or greater')
+    }
+    const parsedShipping = values.shipping === undefined || values.shipping === '' ? 0 : Number(values.shipping)
+    if (!Number.isFinite(parsedShipping) || parsedShipping < 0) {
+      extraErrors.shipping = text('Shipping cost must be 0 or greater')
     }
 
-    const activeLines = lineItems.filter((li) => li.name.trim() || li.product_id)
-    for (const li of activeLines) {
-      if (!(Number(li.quantity) > 0)) {
-        toast.error(text('Line item quantity must be greater than 0'))
-        return
+    const nextLineErrors: Record<number, DraftLineItemErrors> = {}
+    lineItems.forEach((li, idx) => {
+      const hasAnyValue =
+        Boolean(li.name.trim()) ||
+        Boolean(li.product_id) ||
+        Boolean(li.sku.trim()) ||
+        li.unit_price !== 0 ||
+        li.discount_percent !== 0 ||
+        li.tax_rate !== 0 ||
+        li.quantity !== 1
+      if (!hasAnyValue) return
+
+      const rowErr: DraftLineItemErrors = {}
+      if (!li.name.trim()) {
+        rowErr.name = text('Item name is required')
       }
+      if (!Number.isFinite(li.quantity) || li.quantity <= 0) {
+        rowErr.quantity = text('Line item quantity must be greater than 0')
+      }
+      if (!Number.isFinite(li.unit_price) || li.unit_price < 0) {
+        rowErr.unit_price = text('Unit price must be 0 or greater')
+      }
+      if (!Number.isFinite(li.discount_percent) || li.discount_percent < 0 || li.discount_percent > 100) {
+        rowErr.discount_percent = text('Discount must be between 0 and 100')
+      }
+      if (!Number.isFinite(li.tax_rate) || li.tax_rate < 0 || li.tax_rate > 100) {
+        rowErr.tax_rate = text('Tax rate must be between 0 and 100')
+      }
+      if (Object.keys(rowErr).length > 0) {
+        nextLineErrors[idx] = rowErr
+      }
+    })
+
+    if (Object.keys(extraErrors).length > 0) {
+      setFieldErrors((prev) => ({ ...prev, ...extraErrors }))
+    }
+    setLineItemErrors(nextLineErrors)
+
+    if (!ok || Object.keys(extraErrors).length > 0 || Object.keys(nextLineErrors).length > 0) {
+      if (!String(values.title ?? '').trim()) {
+        toast.error(text('Order name is required'))
+      } else if (Object.keys(nextLineErrors).length > 0) {
+        const firstRowErr = Object.values(nextLineErrors)[0]
+        const firstMsg = Object.values(firstRowErr)[0]
+        if (firstMsg) toast.error(firstMsg)
+      }
+      return
     }
 
     setLoading(true)
@@ -324,6 +397,7 @@ export function CreateOrderSheet({
         <FormField key={field.id} label={label} htmlFor="order-title" required={required} error={error}>
           <Input
             id="order-title"
+            aria-invalid={Boolean(error) || undefined}
             value={typeof value === 'string' ? value : ''}
             onChange={(e) => setFieldValue('title', e.target.value)}
             placeholder={text('e.g. Annual Enterprise License')}
@@ -337,7 +411,11 @@ export function CreateOrderSheet({
       return (
         <FormField key={field.id} label={label} htmlFor="order-status" required={required} error={error}>
           <Select value={strVal} onValueChange={(next) => setFieldValue('status', next)}>
-            <SelectTrigger id="order-status">
+            <SelectTrigger
+              id="order-status"
+              aria-invalid={Boolean(error) || undefined}
+              className={cn(error && 'border-destructive focus:ring-destructive/20')}
+            >
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -357,7 +435,11 @@ export function CreateOrderSheet({
       return (
         <FormField key={field.id} label={label} htmlFor="order-stage" required={required} error={error}>
           <Select value={strVal} onValueChange={(next) => setFieldValue('stage', next)}>
-            <SelectTrigger id="order-stage">
+            <SelectTrigger
+              id="order-stage"
+              aria-invalid={Boolean(error) || undefined}
+              className={cn(error && 'border-destructive focus:ring-destructive/20')}
+            >
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -376,7 +458,11 @@ export function CreateOrderSheet({
       return (
         <FormField key={field.id} label={label} htmlFor="order-currency" required={required} error={error}>
           <Select value={currency} onValueChange={(next) => setFieldValue('currency', next)}>
-            <SelectTrigger id="order-currency">
+            <SelectTrigger
+              id="order-currency"
+              aria-invalid={Boolean(error) || undefined}
+              className={cn(error && 'border-destructive focus:ring-destructive/20')}
+            >
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -398,6 +484,7 @@ export function CreateOrderSheet({
         <FormField key={field.id} label={label} htmlFor={field.id} required={required} error={error}>
           <DatePicker
             dir={resolvedDir}
+            invalid={Boolean(error)}
             value={typeof value === 'string' ? value : ''}
             onChange={(next) => setFieldValue(field.id, next)}
           />
@@ -413,7 +500,11 @@ export function CreateOrderSheet({
             value={strVal}
             onValueChange={(next) => setFieldValue('owner_id', next === '__none__' ? '' : next)}
           >
-            <SelectTrigger id="order-owner">
+            <SelectTrigger
+              id="order-owner"
+              aria-invalid={Boolean(error) || undefined}
+              className={cn(error && 'border-destructive focus:ring-destructive/20')}
+            >
               <SelectValue placeholder={text('Select owner')} />
             </SelectTrigger>
             <SelectContent>
@@ -440,7 +531,11 @@ export function CreateOrderSheet({
             value={strVal}
             onValueChange={(next) => setFieldValue(field.id, next === '__none__' ? '' : next)}
           >
-            <SelectTrigger id={field.id}>
+            <SelectTrigger
+              id={field.id}
+              aria-invalid={Boolean(error) || undefined}
+              className={cn(error && 'border-destructive focus:ring-destructive/20')}
+            >
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -471,8 +566,17 @@ export function CreateOrderSheet({
           </div>
           {error && <p className="text-xs text-destructive">{error}</p>}
 
-          {lineItems.map((item, idx) => (
-            <div key={idx} className="p-3 rounded-lg bg-muted/30 border border-border space-y-2.5">
+          {lineItems.map((item, idx) => {
+            const rowErr = lineItemErrors[idx]
+            const hasRowErr = Boolean(rowErr && Object.keys(rowErr).length > 0)
+            return (
+            <div
+              key={idx}
+              className={cn(
+                'p-3 rounded-lg bg-muted/30 border space-y-2.5',
+                hasRowErr ? 'border-destructive/60 bg-destructive/5' : 'border-border'
+              )}
+            >
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[11px] font-semibold text-muted-foreground">
                   {text('Item')} #{idx + 1}
@@ -509,12 +613,16 @@ export function CreateOrderSheet({
               )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                <Input
-                  value={item.name}
-                  onChange={(e) => updateLine(idx, { name: e.target.value })}
-                  placeholder={text('Item name')}
-                  className="h-8 text-xs"
-                />
+                <div className="space-y-1">
+                  <Input
+                    aria-invalid={Boolean(rowErr?.name) || undefined}
+                    value={item.name}
+                    onChange={(e) => updateLine(idx, { name: e.target.value })}
+                    placeholder={text('Item name')}
+                    className="h-8 text-xs"
+                  />
+                  {rowErr?.name && <p role="alert" className="text-[11px] text-destructive">{rowErr.name}</p>}
+                </div>
                 <Input
                   value={item.sku}
                   onChange={(e) => updateLine(idx, { sku: e.target.value })}
@@ -524,57 +632,68 @@ export function CreateOrderSheet({
               </div>
 
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                <div>
+                <div className="space-y-1">
                   <Label className="text-[10.5px] text-muted-foreground">{text('Quantity')}</Label>
                   <Input
                     type="number"
                     min="0.0001"
                     step="any"
+                    aria-invalid={Boolean(rowErr?.quantity) || undefined}
                     value={item.quantity}
-                    onChange={(e) => updateLine(idx, { quantity: Number(e.target.value) || 0 })}
+                    onChange={(e) => updateLine(idx, { quantity: e.target.value === '' ? 0 : Number(e.target.value) })}
                     className="h-8 text-xs"
                   />
+                  {rowErr?.quantity && <p role="alert" className="text-[11px] text-destructive">{rowErr.quantity}</p>}
                 </div>
-                <div>
+                <div className="space-y-1">
                   <Label className="text-[10.5px] text-muted-foreground">{text('Unit price')}</Label>
                   <Input
                     type="number"
                     min="0"
                     step="any"
+                    aria-invalid={Boolean(rowErr?.unit_price) || undefined}
                     value={item.unit_price}
-                    onChange={(e) => updateLine(idx, { unit_price: Number(e.target.value) || 0 })}
+                    onChange={(e) => updateLine(idx, { unit_price: e.target.value === '' ? 0 : Number(e.target.value) })}
                     className="h-8 text-xs"
                   />
+                  {rowErr?.unit_price && <p role="alert" className="text-[11px] text-destructive">{rowErr.unit_price}</p>}
                 </div>
-                <div>
+                <div className="space-y-1">
                   <Label className="text-[10.5px] text-muted-foreground">{text('Discount (%)')}</Label>
                   <Input
                     type="number"
                     min="0"
                     max="100"
                     step="any"
+                    aria-invalid={Boolean(rowErr?.discount_percent) || undefined}
                     value={item.discount_percent}
                     onChange={(e) =>
-                      updateLine(idx, { discount_percent: Number(e.target.value) || 0 })
+                      updateLine(idx, { discount_percent: e.target.value === '' ? 0 : Number(e.target.value) })
                     }
                     className="h-8 text-xs"
                   />
+                  {rowErr?.discount_percent && (
+                    <p role="alert" className="text-[11px] text-destructive">{rowErr.discount_percent}</p>
+                  )}
                 </div>
-                <div>
+                <div className="space-y-1">
                   <Label className="text-[10.5px] text-muted-foreground">{text('Tax (%)')}</Label>
                   <Input
                     type="number"
                     min="0"
                     max="100"
                     step="any"
+                    aria-invalid={Boolean(rowErr?.tax_rate) || undefined}
                     value={item.tax_rate}
-                    onChange={(e) => updateLine(idx, { tax_rate: Number(e.target.value) || 0 })}
+                    onChange={(e) => updateLine(idx, { tax_rate: e.target.value === '' ? 0 : Number(e.target.value) })}
                     className="h-8 text-xs"
                   />
+                  {rowErr?.tax_rate && <p role="alert" className="text-[11px] text-destructive">{rowErr.tax_rate}</p>}
                 </div>
               </div>
             </div>
-          ))}
+            )
+          })}
 
           <div className="rounded-md bg-muted/40 border border-border p-3 space-y-1.5 text-xs">
             <div className="flex justify-between text-muted-foreground">
@@ -599,6 +718,7 @@ export function CreateOrderSheet({
         <FormField key={field.id} label={label} htmlFor="order-notes" required={required} error={error}>
           <Textarea
             id="order-notes"
+            aria-invalid={Boolean(error) || undefined}
             value={typeof value === 'string' ? value : ''}
             onChange={(e) => setFieldValue(field.id, e.target.value)}
             rows={2}
@@ -644,7 +764,7 @@ export function CreateOrderSheet({
           )}
         </SheetHeader>
 
-        <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto px-6 py-5 space-y-4">
+        <form onSubmit={handleSubmit} noValidate className="flex-1 overflow-y-auto px-6 py-5 space-y-4">
           <CreateFormLayoutGate
             loading={layout.loading}
             loadError={layout.loadError}

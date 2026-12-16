@@ -23,6 +23,15 @@ import type { CallDirection } from "@/lib/types/crm"
 import type { ActivityEditorProps } from "./types"
 import { Phone } from "lucide-react"
 
+const CALL_DURATION_REGEX = /^(\d+|\d{1,3}:[0-5]\d(:[0-5]\d)?)$/
+const PHONE_REGEX = /^[+\d\s().-]{3,60}$/
+
+interface CallFieldErrors {
+  callDate?: string
+  duration?: string
+  phoneNumber?: string
+}
+
 export function CallEditorSheet({
   open,
   onClose,
@@ -49,9 +58,32 @@ export function CallEditorSheet({
   const [phoneNumber, setPhoneNumber] = React.useState("")
   const [callDate, setCallDate] = React.useState(() => formatLocalCallDateTime())
   const [notes, setNotes] = React.useState("")
+  const [fieldErrors, setFieldErrors] = React.useState<CallFieldErrors>({})
   const [saving, setSaving] = React.useState(false)
 
+  const validate = (): { ok: boolean; isoDate?: string } => {
+    const nextErrors: CallFieldErrors = {}
+    const isoDate = pickerCallDateTimeToIso(callDate)
+    if (!callDate.trim() || !isoDate || Number.isNaN(Date.parse(isoDate))) {
+      nextErrors.callDate = text("Enter a valid call date & time")
+    }
+    const trimmedDuration = duration.trim()
+    if (trimmedDuration && !CALL_DURATION_REGEX.test(trimmedDuration)) {
+      nextErrors.duration = text("Enter duration as MM:SS or seconds (e.g. 05:30)")
+    }
+    const trimmedPhone = phoneNumber.trim()
+    if (trimmedPhone && !PHONE_REGEX.test(trimmedPhone)) {
+      nextErrors.phoneNumber = text("Enter a valid phone number")
+    }
+
+    setFieldErrors(nextErrors)
+    return { ok: Object.keys(nextErrors).length === 0, isoDate }
+  }
+
   const handleSave = async () => {
+    const { ok, isoDate } = validate()
+    if (!ok) return
+
     setSaving(true)
     try {
       const outcomeLabel =
@@ -70,7 +102,7 @@ export function CallEditorSheet({
         call_outcome: outcome,
         call_duration: duration.trim() || undefined,
         phone_number: phoneNumber.trim() || undefined,
-        due_date: pickerCallDateTimeToIso(callDate),
+        due_date: isoDate,
         completed: true,
       })
       if (error) {
@@ -85,6 +117,7 @@ export function CallEditorSheet({
       setPhoneNumber("")
       setCallDate(formatLocalCallDateTime())
       setNotes("")
+      setFieldErrors({})
       onSaved()
       onClose()
     } catch {
@@ -95,12 +128,12 @@ export function CallEditorSheet({
   }
 
   return (
-    <Sheet open={open} onOpenChange={(o) => !o && onClose()}>
+    <Sheet open={open} onOpenChange={(o) => { if (!o) { setFieldErrors({}); onClose() } }}>
       <SheetContent
         side="bottom"
         dir={dir}
         lang={language}
-        className="h-[460px] flex flex-col p-0 overflow-hidden"
+        className="h-[480px] flex flex-col p-0 overflow-hidden"
       >
         <SheetHeader className="px-6 py-3 border-b border-border bg-primary/5 flex-row items-center justify-between space-y-0">
           <SheetTitle className="text-sm font-semibold flex items-center gap-2">
@@ -148,38 +181,63 @@ export function CallEditorSheet({
               <div className="mt-1">
                 <DateTimePicker
                   value={callDate}
-                  onChange={setCallDate}
+                  onChange={(val) => {
+                    setCallDate(val)
+                    if (fieldErrors.callDate) setFieldErrors((prev) => ({ ...prev, callDate: undefined }))
+                  }}
                   placeholder={text("Select date & time")}
                 />
               </div>
+              {fieldErrors.callDate && (
+                <p role="alert" className="text-xs text-destructive mt-1">{fieldErrors.callDate}</p>
+              )}
             </div>
 
             <div>
-              <Label className="text-xs">{text("Call duration")}</Label>
+              <Label htmlFor="call-editor-duration" className="text-xs">{text("Call duration")}</Label>
               <Input
+                id="call-editor-duration"
                 dir="ltr"
+                aria-invalid={Boolean(fieldErrors.duration) || undefined}
                 value={duration}
-                onChange={(e) => setDuration(e.target.value)}
+                onChange={(e) => {
+                  setDuration(e.target.value)
+                  if (fieldErrors.duration) setFieldErrors((prev) => ({ ...prev, duration: undefined }))
+                }}
                 placeholder="e.g. 05:30"
                 className="mt-1"
               />
+              {fieldErrors.duration && (
+                <p role="alert" className="text-xs text-destructive mt-1">{fieldErrors.duration}</p>
+              )}
             </div>
 
             <div>
-              <Label className="text-xs">{text("Phone number")}</Label>
+              <Label htmlFor="call-editor-phone" className="text-xs">{text("Phone number")}</Label>
               <Input
+                id="call-editor-phone"
                 dir="ltr"
+                maxLength={60}
+                aria-invalid={Boolean(fieldErrors.phoneNumber) || undefined}
                 value={phoneNumber}
-                onChange={(e) => setPhoneNumber(e.target.value)}
+                onChange={(e) => {
+                  setPhoneNumber(e.target.value)
+                  if (fieldErrors.phoneNumber) setFieldErrors((prev) => ({ ...prev, phoneNumber: undefined }))
+                }}
                 placeholder="+20 100 000 0000"
                 className="mt-1"
               />
+              {fieldErrors.phoneNumber && (
+                <p role="alert" className="text-xs text-destructive mt-1">{fieldErrors.phoneNumber}</p>
+              )}
             </div>
           </div>
 
           <div>
-            <Label className="text-xs">{text("Call title")}</Label>
+            <Label htmlFor="call-editor-title" className="text-xs">{text("Call title")}</Label>
             <Input
+              id="call-editor-title"
+              maxLength={250}
               value={title}
               onChange={(e) => setTitle(e.target.value)}
               placeholder={text("Optional — derived automatically if left blank")}
@@ -188,8 +246,9 @@ export function CallEditorSheet({
           </div>
 
           <div>
-            <Label className="text-xs">{text("Call notes")}</Label>
+            <Label htmlFor="call-editor-notes" className="text-xs">{text("Call notes")}</Label>
             <Textarea
+              id="call-editor-notes"
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
               placeholder={text("Call notes...")}
@@ -200,7 +259,7 @@ export function CallEditorSheet({
         </div>
 
         <div className="px-6 py-3 border-t border-border flex items-center justify-end gap-2 bg-background">
-          <Button variant="outline" size="sm" onClick={onClose}>
+          <Button variant="outline" size="sm" onClick={() => { setFieldErrors({}); onClose() }}>
             {text("Cancel")}
           </Button>
           <Button size="sm" onClick={handleSave} disabled={saving} className="bg-primary text-primary-foreground">

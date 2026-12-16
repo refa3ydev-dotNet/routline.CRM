@@ -1,4 +1,5 @@
-interface ApiResult<T> { data: T | null; error: string | null; status?: number; code?: string; etag?: string }
+import type { ServiceErrorDetails } from '@/lib/types/crm'
+interface ApiResult<T> { data: T | null; error: string | null; status?: number; code?: string; etag?: string; details?: ServiceErrorDetails }
 type Params = Record<string, string | number | boolean | null | undefined>
 /** A caller-owned If-Match tag; the transport never rewrites it. */
 export interface RequestOptions { ifMatch?: string; signal?: AbortSignal }
@@ -12,11 +13,17 @@ let accessToken: string | null = null
 let accessExpiresAt = 0
 let refreshRequest: Promise<boolean> | null = null
 let authGeneration = 0
+let cacheGeneration = 0
 let pending = new AbortController()
 const versions = new Map<string, string>()
 
+export function getApiCacheGeneration(): number {
+  return cacheGeneration
+}
+
 export function setApiWorkspace(id: string | null) {
   if (id === workspaceId) return
+  cacheGeneration++
   pending.abort()
   pending = new AbortController()
   workspaceId = id
@@ -25,6 +32,7 @@ export function setApiWorkspace(id: string | null) {
 
 export function resetApiSession() {
   authGeneration++
+  cacheGeneration++
   pending.abort()
   pending = new AbortController()
   workspaceId = null
@@ -166,12 +174,13 @@ async function request<T>(path: string, method = 'GET', body?: unknown, params?:
     const text = await response.text()
     const parsed: unknown = text ? JSON.parse(text) : null
     if (!response.ok) {
-      const problem = parsed as { title?: string; code?: string; errors?: Record<string, string[]> } | null
+      const problem = parsed as { title?: string; code?: string; errors?: Record<string, string[]>; details?: unknown } | null
       if (problem?.code === 'csrf_invalid') csrfToken = null
       if (!options?.ifMatch && response.status === 412) versions.delete(versionKey)
       return { data: null,
         error: problem?.errors ? Object.values(problem.errors).flat().join(' ') : problem?.title || `Request failed (${response.status}).`,
-        status: response.status, code: problem?.code }
+        status: response.status, code: problem?.code,
+        ...(problem?.details && typeof problem.details === 'object' ? { details: problem.details as ServiceErrorDetails } : {}) }
     }
     if (generation !== authGeneration || selectedWorkspace !== workspaceId || signal.aborted)
       return { data: null, error: 'Session or workspace changed. Reload the data.' }

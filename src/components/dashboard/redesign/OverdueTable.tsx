@@ -105,7 +105,7 @@ export function OverdueTable({
 
   return (
     <DashboardCard
-      title={applicationText(language, "Overdue")}
+      title={applicationText(language, "Overdue tasks")}
       count={data.overdueState === "ready" ? allOverdueCount : undefined}
       language={language}
       actions={

@@ -16,6 +16,7 @@ import { TiptapEditorSkeleton } from "@/components/shared/LoadingSkeleton"
 import { resolveSmartDate } from "@/components/shared/smart-date"
 import { displayDir, displayText } from "@/lib/application-i18n"
 import { fromThrown, serviceErrorText } from "@/lib/service-error"
+import { cn } from "@/lib/utils"
 
 const TiptapEditor = dynamic(
   () => import("@/components/editor/tiptap-editor").then(m => ({ default: m.TiptapEditor })),
@@ -58,13 +59,20 @@ export function NoteEditorSheet({
     displayText({ language }, value, params)
 
   const [content, setContent] = React.useState("")
+  const [contentError, setContentError] = React.useState("")
   const [saving, setSaving] = React.useState(false)
   const [createTodo, setCreateTodo] = React.useState(false)
   const [todoType, setTodoType] = React.useState("todo")
 
   const handleSave = async () => {
     const html = sanitizeRichText(content)
-    if (html.replace(/<[^>]*>/g, "").trim() === "") return
+    const hasPlainText = html.replace(/<[^>]*>/g, "").trim() !== ""
+    const hasImage = html.includes("<img")
+    if (!hasPlainText && !hasImage) {
+      setContentError(text("Note content is required"))
+      return
+    }
+    setContentError("")
     setSaving(true)
     try {
       const useNotesApi = entityType === "contact" || entityType === "company" || entityType === "deal"
@@ -99,6 +107,7 @@ export function NoteEditorSheet({
       }
       toast.success(text("Note saved"))
       setContent("")
+      setContentError("")
       setCreateTodo(false)
       onSaved()
       onClose()
@@ -112,8 +121,6 @@ export function NoteEditorSheet({
     }
   }
 
-  const isContentEmpty = content.replace(/<[^>]*>/g, "").trim() === ""
-
   const now = new Date()
   const locale = language === "ar" ? "ar-EG-u-nu-latn" : "en-GB"
   const dateStr = now.toLocaleDateString(locale, { day: "numeric", month: "short", year: "numeric" })
@@ -122,7 +129,7 @@ export function NoteEditorSheet({
   const followUpWeekday = new Date(`${followUpDate}T00:00:00`).toLocaleDateString(locale, { weekday: "long" })
 
   return (
-    <Sheet open={open} onOpenChange={(v) => { if (!v) onClose() }}>
+    <Sheet open={open} onOpenChange={(v) => { if (!v) { setContentError(""); onClose() } }}>
       <SheetContent
         dir={dir}
         side={dir === "rtl" ? "left" : "right"}
@@ -144,13 +151,29 @@ export function NoteEditorSheet({
               <RecordChip label={text(entityLabel(entityType))} />
             </div>
 
-            <TiptapEditor
-              content={content}
-              onChange={setContent}
-              placeholder={text("Start typing to leave a note...")}
-              toolbarVariant="note"
-              minHeight="160px"
-            />
+            <div className="space-y-1.5">
+              <div
+                aria-invalid={Boolean(contentError) || undefined}
+                className={cn(
+                  "rounded-lg border overflow-hidden",
+                  contentError ? "border-destructive ring-2 ring-destructive/20" : "border-border"
+                )}
+              >
+                <TiptapEditor
+                  content={content}
+                  onChange={(val) => {
+                    setContent(val)
+                    if (contentError) setContentError("")
+                  }}
+                  placeholder={text("Start typing to leave a note...")}
+                  toolbarVariant="note"
+                  minHeight="160px"
+                />
+              </div>
+              {contentError && (
+                <p role="alert" className="text-xs text-destructive">{contentError}</p>
+              )}
+            </div>
 
             {/* Create todo task row */}
             <div className="flex flex-wrap items-center gap-2 text-sm">
@@ -196,7 +219,7 @@ export function NoteEditorSheet({
             </span>
             <Button
               onClick={handleSave}
-              disabled={isContentEmpty || saving}
+              disabled={saving}
               className="bg-teal-600 hover:bg-teal-700 text-white rounded-lg px-5"
             >
               {saving ? text("Saving...") : text("Create note")}

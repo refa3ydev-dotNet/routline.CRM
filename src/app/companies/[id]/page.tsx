@@ -7,7 +7,11 @@ import { CrmDetailLayout, CrmDetailCenterPanel } from "@/components/crm/CrmDetai
 import { RecordHeader } from "@/components/crm/RecordHeader"
 import { RecordDetailRail } from "@/components/crm/detail/RecordDetailRail"
 import { Avatar } from "@/components/crm/Avatar"
-import { companiesService } from "@/services/companies"
+import { companiesService, companyVersion } from "@/services/companies"
+import { useCompanyPermissions } from "@/hooks/use-company-permissions"
+import { RefusedWrite, draftOf, reportCompanyWriteError } from "../company-write-error"
+import { CompanyConflictCompareHost, canCompareCompany, companyCompareTarget, companyFieldCaption, openCompanyCompare } from "../company-conflict-compare"
+import { serviceErrorText } from "@/lib/service-error"
 import { contactsService } from "@/services/contacts"
 import { dealsService } from "@/services/deals"
 import { ticketsService } from "@/services/tickets"
@@ -19,7 +23,6 @@ import { exportToCSV, formatCurrency } from "@/lib/utils"
 import { notesService } from "@/services/notes"
 import { mockDb } from "@/mock"
 import { isMockMode } from "@/lib/api-mode"
-import { propertyHistoryService } from "@/services/propertyHistory"
 import { DetailPageSkeleton } from "@/components/shared/LoadingSkeleton"
 import { Button } from "@/components/ui/button"
 
@@ -83,7 +86,8 @@ import { cn } from "@/lib/utils"
 import { useRealtime } from "@/hooks/use-realtime"
 import { useAuth } from "@/hooks/use-auth"
 import { useSettingsLanguage } from "@/components/settings/SettingsLanguageProvider"
-import { applicationText } from "@/lib/application-i18n"
+import { applicationText, formatCount } from "@/lib/application-i18n"
+import { useCompanyLinkCandidates, useCompanyOpenDeals, useCompanyRelated } from "./use-company-related"
 import type { FieldOption } from "@/components/crm/EditableField"
 import { PropertyHistoryDialog } from "@/components/crm/detail/PropertyHistoryDialog"
 import { DeleteConfirmDialog } from "@/components/crm/detail/DeleteConfirmDialog"
@@ -119,6 +123,8 @@ export default function CompanyDetailPage() {
   // The shell keeps `<main dir="ltr">`, so this page declares its own root and passes the same
   // language/direction to every portal and shared card that renders outside it.
   const { language, dir } = useSettingsLanguage()
+  // From the server's evaluated matrix and this company's owner; the server still decides each write.
+  const { canEditRow, canDeleteRow } = useCompanyPermissions()
   const layout = useRecordPageLayout("company")
   const text = React.useCallback(
     (value: string, params?: Record<string, string | number>) => applicationText(language, value, params),
@@ -176,12 +182,16 @@ export default function CompanyDetailPage() {
   const [mergeConfirmOpen, setMergeConfirmOpen] = React.useState(false)
   const [mergeSearch, setMergeSearch] = React.useState('')
   const [propertyChangeLog, setPropertyChangeLog] = React.useState<any[]>([])
+  // Server history is read a page at a time; a failed read is shown as a failure, never as "no changes".
+  const [historyCursor, setHistoryCursor] = React.useState<string | null>(null)
+  const [historyLoading, setHistoryLoading] = React.useState(false)
+  const [historyLoadingMore, setHistoryLoadingMore] = React.useState(false)
+  const [historyError, setHistoryError] = React.useState<string | null>(null)
   const [associationChangeLog, setAssociationChangeLog] = React.useState<any[]>([])
   const [associationSearch, setAssociationSearch] = React.useState('')
-  const [candidateContacts, setCandidateContacts] = React.useState<Contact[]>([])
-  const [candidateDeals, setCandidateDeals] = React.useState<Deal[]>([])
-  const [linkedContacts, setLinkedContacts] = React.useState<Contact[]>([])
-  const [linkedDeals, setLinkedDeals] = React.useState<Deal[]>([])
+  const [dealSearch, setDealSearch] = React.useState('')
+  // Records linked or unlinked in the dialog since its candidates were searched.
+  const [linkedNow, setLinkedNow] = React.useState<Set<string>>(() => new Set())
   const [ownerOptions, setOwnerOptions] = React.useState<FieldOption[]>([])
   const [notes, setNotes] = React.useState<any[]>([])
   const [activities, setActivities] = React.useState<any[]>([])
@@ -191,12 +201,13 @@ export default function CompanyDetailPage() {
   /** Associations and audit trail loaded for the Related rail. */
   const [relations, setRelations] = React.useState<RecordRelations>(EMPTY_RELATIONS)
 
-  const fetchData = React.useCallback(async () => {
+  // `quiet` re-reads without the page skeleton, so the rail stays mounted and an open field keeps its draft.
+  const loadCompany = React.useCallback(async (quiet: boolean) => {
     if (!workspaceId) {
       setIsLoading(false)
       return
     }
-    setIsLoading(true)
+    if (!quiet) setIsLoading(true)
     try {
       const companyRes = await companiesService.getById(id, workspaceId!)
       if (companyRes.error) throw companyRes.error
@@ -234,27 +245,43 @@ export default function CompanyDetailPage() {
       setIsLoading(false)
     }
   }, [id, workspaceId, text])
+  const fetchData = React.useCallback(() => loadCompany(false), [loadCompany])
+  const reloadQuietly = React.useCallback(() => loadCompany(true), [loadCompany])
 
   React.useEffect(() => {
     fetchData()
   }, [fetchData])
 
-  React.useEffect(() => {
-    if (reviewAssociationsOpen) {
-      const linkedC = (relations.contacts || []) as Contact[]
-      const linkedD = (relations.deals || []) as Deal[]
-      setLinkedContacts(linkedC)
-      setLinkedDeals(linkedD)
-      contactsService.getAll({ workspace_id: company?.workspace_id ?? '' }).then((res) => {
-        const all = (res.data || []) as Contact[]
-        setCandidateContacts(all.filter((c) => !linkedC.some((l) => l.id === c.id)))
-      })
-      dealsService.getAll({}, { workspace_id: company?.workspace_id ?? '' }).then((res) => {
-        const all = (res.data || []) as Deal[]
-        setCandidateDeals(all.filter((d) => !linkedD.some((l) => l.id === d.id)))
-      })
+  // C6: the company's contacts and deals come from the server by company_id, paged and counted
+  // under the member's read scope; link candidates are searched on the server too.
+  const companyWorkspace = company?.workspace_id ?? null
+  const relatedContacts = useCompanyRelated("contacts", company ? id : null, companyWorkspace, relations)
+  const relatedDeals = useCompanyRelated("deals", company ? id : null, companyWorkspace, relations)
+  const relatedTickets = useCompanyRelated("tickets", company ? id : null, companyWorkspace, relations)
+  const relatedOrders = useCompanyRelated("orders", company ? id : null, companyWorkspace, relations)
+  const openDeals = useCompanyOpenDeals(company ? id : null, companyWorkspace, relations)
+  // Count · amount per currency of the open deals, from the server's own totals.
+  const openDealsLabel = `${formatCount(language, openDeals.count)} · ${
+    openDeals.totals.length ? openDeals.totals.map(total => formatCurrency(total.amount, total.currency)).join(" + ") : formatCurrency(0)}`
+  const contactCandidates = useCompanyLinkCandidates("contacts", company ? id : null, companyWorkspace,
+    associationSearch, reviewAssociationsOpen)
+  const dealCandidates = useCompanyLinkCandidates("deals", company ? id : null, companyWorkspace,
+    dealSearch, reviewAssociationsOpen)
+  const contactName = (c: Contact) => `${c.first_name}${c.last_name ? ' ' + c.last_name : ''}`
+  // Link or unlink through the record's own versioned PATCH; the lists are read again afterwards.
+  const changeLink = async (kind: "contact" | "deal", row: Contact | Deal, link: boolean) => {
+    const name = kind === "contact" ? contactName(row as Contact) : (row as Deal).title
+    const result = kind === "contact"
+      ? await contactsService.update(row.id, { company_id: link ? id : null }, workspaceId!)
+      : await dealsService.update(row.id, { company_id: link ? id : null }, workspaceId!)
+    if (result.error) {
+      toast.error(serviceErrorText(language, result.error) ?? text(link ? "Failed to link {name}" : "Failed to unlink {name}", { name }))
+      return
     }
-  }, [reviewAssociationsOpen, company, relations])
+    setLinkedNow(prev => new Set(prev).add(row.id))
+    toast.success(text(link ? 'Linked {name}' : 'Unlinked {name}', { name }))
+    reloadQuietly()
+  }
 
   React.useEffect(() => {
     if (mergeOpen) {
@@ -286,28 +313,77 @@ export default function CompanyDetailPage() {
 
   const handleUpdateCompany = React.useCallback(async (data: Partial<Company>) => {
     if (!company) return
+    if (!canEditRow(company)) {
+      const denied = text("You don't have permission to edit companies")
+      toast.error(denied)
+      throw new RefusedWrite(denied)
+    }
     try {
-      const res = await companiesService.update(company.id, data, company.workspace_id!)
-      if (res.error) throw res.error
+      // The version shown on this page: a newer change by someone else answers 412, never an overwrite.
+      const res = await companiesService.update(company.id, data, company.workspace_id!, companyVersion(company))
+      if (res.error) {
+        // Thrown after reporting: a typed field keeps the refused value with this reason, a choice
+        // returns to the saved value; neither shows the refused value as saved.
+        const target = companyCompareTarget(data as Record<string, unknown>, company as unknown as Record<string, unknown>)
+        const reload = () => void reloadQuietly()
+        throw new RefusedWrite(reportCompanyWriteError({ error: res.error, language, text, fallback: text("Failed to update company"),
+          draft: target ? target.draft : draftOf(Object.values(data)[0]), onReload: reload,
+          onCompare: target && canCompareCompany() ? () => openCompanyCompare({
+            companyId: company.id, workspaceId: company.workspace_id!, field: target.field, draft: target.draft,
+            label: companyFieldCaption(text, target.field), onReload: reload,
+          }) : undefined }))
+      }
       setCompany(res.data)
       toast.success(text("Company updated"))
     } catch (err: unknown) {
-      toast.error(err instanceof Error ? err.message : text("Failed to update company"))
+      if (err instanceof RefusedWrite) throw err
+      const message = err instanceof Error && err.message ? err.message : text("Failed to update company")
+      toast.error(message)
+      throw new RefusedWrite(message)
     }
-  }, [company, text])
+  }, [canEditRow, company, reloadQuietly, language, text])
 
   const handleDeleteCompany = React.useCallback(async () => {
     if (!company) return
     if (!confirm(text("Are you sure you want to delete this company?"))) return
     try {
-      const { error } = await companiesService.delete(company.id, company.workspace_id!)
-      if (error) throw error
+      const { error } = await companiesService.delete(company.id, company.workspace_id!, companyVersion(company))
+      if (error) {
+        reportCompanyWriteError({ error, language, text, fallback: text("Failed to delete company"),
+          onReload: () => void fetchData() })
+        return
+      }
       toast.success(text("Company deleted"))
       router.push("/companies")
     } catch (err: unknown) {
       toast.error(err instanceof Error ? err.message : text("Failed to delete company"))
     }
-  }, [company, router, text])
+  }, [company, fetchData, language, router, text])
+
+  /** Reads one history page: the first (cursor null) replaces the list, later ones append older changes. */
+  const loadHistoryPage = React.useCallback(async (cursor: string | null) => {
+    if (cursor === null) setHistoryLoading(true)
+    else setHistoryLoadingMore(true)
+    setHistoryError(null)
+    try {
+      const { data, error } = await companiesService.history(id, { cursor, limit: 50 })
+      if (error || !data) {
+        setHistoryError(serviceErrorText(language, error, text("Could not load history")) ?? text("Could not load history"))
+        return
+      }
+      const page = data.entries.map(entry => ({
+        modified_by_name: entry.changed_by, date_of_change: entry.changed_at,
+        changes: `${entry.property_label}: ${entry.changed_to_display}`,
+      }))
+      setPropertyChangeLog(previous => cursor === null ? page : [...previous, ...page])
+      setHistoryCursor(data.next_cursor)
+    } catch {
+      setHistoryError(text("Could not load history"))
+    } finally {
+      setHistoryLoading(false)
+      setHistoryLoadingMore(false)
+    }
+  }, [id, language, text])
 
   const handleExportCompany = React.useCallback(() => {
     if (!company) return
@@ -483,12 +559,13 @@ export default function CompanyDetailPage() {
   /** Cards on the Related tab — the same count the contact rail shows. */
   const relatedCount =
     notes.length +
-    relations.contacts.length +
-    relations.deals.length +
-    relations.tickets.length +
+    // Contacts and deals are the server totals (C6), not the rows loaded so far.
+    relatedContacts.total +
+    relatedDeals.total +
+    relatedTickets.total +
     taskItems.length +
     callItems.length +
-    relations.orders.length +
+    relatedOrders.total +
     relations.documents.length +
     relations.products.length
 
@@ -544,7 +621,7 @@ export default function CompanyDetailPage() {
                         onClick={() =>
                           handleUpdateCompany({
                             owner_id: (option.value || null) as unknown as Company["owner_id"],
-                          })
+                          }).catch(() => { /* already reported */ })
                         }
                       >
                         <User className="w-4 h-4 mr-2 shrink-0" />
@@ -565,31 +642,28 @@ export default function CompanyDetailPage() {
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="w-[260px] p-1 shadow-lg border-border z-[200]">
-                  <DropdownMenuItem
+                  {canEditRow(company) && <DropdownMenuItem
                     className="text-[14px] text-foreground px-3 py-2 cursor-pointer hover:bg-accent"
                     onClick={async () => {
                       const next = !company?.isFollowing
-                      const result = await companiesService.update(id as string, { isFollowing: next }, workspaceId!)
-                      if (result.error) { toast.error(result.error.message); return }
-                      setCompany((c) => (c ? { ...c, isFollowing: next } : c) as Company)
+                      const result = await companiesService.update(id as string, { isFollowing: next }, workspaceId!, companyVersion(company))
+                      if (result.error) { toast.error(serviceErrorText(language, result.error, text("Failed to update company"))); return }
+                      // Adopt the saved row and its new version, so the next edit is not refused as stale.
+                      setCompany((c) => (result.data ?? (c ? { ...c, isFollowing: next } : c)) as Company)
                       toast.success(next ? text("Now following company") : text("Unfollowed company"))
                     }}
                   >
                     {company?.isFollowing ? text("Unfollow") : text("Follow")}
-                  </DropdownMenuItem>
+                  </DropdownMenuItem>}
 
                   <DropdownMenuItem
                     className="text-[14px] text-foreground px-3 py-2 cursor-pointer hover:bg-accent"
                     onClick={async () => {
                       if (!isMockMode) {
-                        try {
-                          const history = await propertyHistoryService.loadByEntity('company', id)
-                          setPropertyChangeLog(history.map(entry => ({
-                            modified_by_name: entry.changed_by, date_of_change: entry.changed_at,
-                            changes: `${entry.property_label}: ${entry.changed_to_display}`,
-                          })))
-                          setPropertyHistoryOpen(true)
-                        } catch (error) { toast.error(error instanceof Error ? error.message : text('Could not load history')) }
+                        setPropertyChangeLog([])
+                        setHistoryCursor(null)
+                        setPropertyHistoryOpen(true)
+                        void loadHistoryPage(null)
                         return
                       }
                       const logs = (mockDb.getAll("audit-log") ?? []) as any[]
@@ -613,14 +687,16 @@ export default function CompanyDetailPage() {
                     {text("Export to CSV")}
                   </DropdownMenuItem>
 
-                  <DropdownMenuSeparator className="bg-border my-1" />
+                  {canDeleteRow(company) && <>
+                    <DropdownMenuSeparator className="bg-border my-1" />
 
-                  <DropdownMenuItem
-                    className="text-[14px] text-destructive px-3 py-2 cursor-pointer hover:bg-destructive/10"
-                    onClick={handleDeleteCompany}
-                  >
-                    {text("Delete")}
-                  </DropdownMenuItem>
+                    <DropdownMenuItem
+                      className="text-[14px] text-destructive px-3 py-2 cursor-pointer hover:bg-destructive/10"
+                      onClick={handleDeleteCompany}
+                    >
+                      {text("Delete")}
+                    </DropdownMenuItem>
+                  </>}
                 </DropdownMenuContent>
               </DropdownMenu>
             </div>
@@ -631,6 +707,12 @@ export default function CompanyDetailPage() {
 
       {/* CENTER PANEL: Activity & Feed */}
       <CrmDetailCenterPanel>
+        {relations.auditFailed && (
+          <div role="alert" className="mx-4 mt-3 flex items-center justify-between gap-3 rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-[13px] text-destructive">
+            <span>{text("Changes could not be loaded. The list below may be missing them.")}</span>
+            <Button variant="outline" size="sm" onClick={() => void reloadQuietly()}>{text("Retry")}</Button>
+          </div>
+        )}
         <ActivityFeedCenterPanel
           entityType="company"
           entityId={id}
@@ -664,6 +746,7 @@ export default function CompanyDetailPage() {
         ownerName={ownerName}
         ownerOptions={ownerOptions}
         onUpdate={handleUpdateCompany}
+        keepDraftOnError
         settingsHref="/companies/settings/record-fields"
         relatedCount={relatedCount}
         language={language}
@@ -690,9 +773,7 @@ export default function CompanyDetailPage() {
           {
             key: "deals",
             label: text("Open deals"),
-            value: `${relations.deals.filter(
-              (d: any) => !["closed_won", "closed_lost"].includes(d.stage || "")
-            ).length} · ${formatCurrency(relations.deals.reduce((s, d: any) => s + (d.amount ?? d.value ?? 0), 0))}`,
+            value: openDeals.ready ? openDealsLabel : "—",
           },
           { key: "owner", label: text("Owner"), value: ownerName },
         ]}
@@ -748,7 +829,7 @@ export default function CompanyDetailPage() {
 
           <RelatedCard
             title={text("Contacts")}
-            count={relations.contacts.length}
+            count={relatedContacts.total}
             icon={<Users className="w-4 h-4" />}
             tone="purple"
             empty={text("No contacts associated.")}
@@ -786,7 +867,7 @@ export default function CompanyDetailPage() {
               </>
             }
           >
-            {relations.contacts.map((contact: Contact) => (
+            {relatedContacts.items.map((contact: Contact) => (
               <RelatedListItem
                 key={contact.id}
                 icon={<Users className="w-4 h-4" />}
@@ -797,11 +878,17 @@ export default function CompanyDetailPage() {
                 subtitle={contact.email || text("No email")}
               />
             ))}
+            {relatedContacts.hasMore && (
+              <button type="button" onClick={() => { void relatedContacts.loadMore() }} disabled={relatedContacts.loading}
+                className="w-full py-2 text-[13px] font-medium text-primary hover:underline disabled:opacity-50">
+                {text("Show {count} more", { count: formatCount(language, relatedContacts.total - relatedContacts.items.length) })}
+              </button>
+            )}
           </RelatedCard>
 
           <RelatedCard
             title={text("Deals")}
-            count={relations.deals.length}
+            count={relatedDeals.total}
             icon={<TrendingUp className="w-4 h-4" />}
             tone="success"
             empty={text("No deals associated.")}
@@ -836,7 +923,7 @@ export default function CompanyDetailPage() {
               </>
             }
           >
-            {relations.deals.map((deal: any) => (
+            {relatedDeals.items.map((deal: any) => (
               <RelatedListItem
                 key={deal.id}
                 icon={<TrendingUp className="w-4 h-4" />}
@@ -852,11 +939,17 @@ export default function CompanyDetailPage() {
                 }
               />
             ))}
+            {relatedDeals.hasMore && (
+              <button type="button" onClick={() => { void relatedDeals.loadMore() }} disabled={relatedDeals.loading}
+                className="w-full py-2 text-[13px] font-medium text-primary hover:underline disabled:opacity-50">
+                {text("Show {count} more", { count: formatCount(language, relatedDeals.total - relatedDeals.items.length) })}
+              </button>
+            )}
           </RelatedCard>
 
           <RelatedCard
             title={text("Tickets")}
-            count={relations.tickets.length}
+            count={relatedTickets.total}
             icon={<Ticket className="w-4 h-4" />}
             tone="danger"
             empty={text("No tickets found.")}
@@ -875,7 +968,7 @@ export default function CompanyDetailPage() {
               </>
             }
           >
-            {relations.tickets.map((t: any) => (
+            {relatedTickets.items.map((t: any) => (
               <RelatedListItem
                 key={t.id}
                 icon={<Ticket className="w-4 h-4" />}
@@ -895,12 +988,29 @@ export default function CompanyDetailPage() {
                 }
               />
             ))}
+            {relatedTickets.hasMore && (
+              <button type="button" onClick={() => { void relatedTickets.loadMore() }} disabled={relatedTickets.loading}
+                className="w-full py-2 text-[13px] font-medium text-primary hover:underline disabled:opacity-50">
+                {text("Show {count} more", { count: formatCount(language, relatedTickets.total - relatedTickets.items.length) })}
+              </button>
+            )}
           </RelatedCard>
 
         {/* Association cards shared with the contact detail page */}
         <TaskListCard tasks={taskItems} language={language} dir={dir} />
         <CallListCard calls={callItems} language={language} dir={dir} />
-        <OrderListCard orders={relations.orders} onOpen={(order) => router.push(`/orders/${order}`)} language={language} dir={dir} />
+        {/* Orders linked to this company, paged from the server with their whole count (C6). */}
+        <OrderListCard
+          orders={relatedOrders.items.map(order => ({ id: order.id, order_number: order.order_number, title: order.title,
+            status: order.status, amount: order.total ?? order.amount, company_id: order.company_id ?? null }))}
+          count={relatedOrders.total}
+          footer={relatedOrders.hasMore ? (
+            <button type="button" onClick={() => { void relatedOrders.loadMore() }} disabled={relatedOrders.loading}
+              className="w-full py-2 text-[13px] font-medium text-primary hover:underline disabled:opacity-50">
+              {text("Show {count} more", { count: formatCount(language, relatedOrders.total - relatedOrders.items.length) })}
+            </button>
+          ) : undefined}
+          onOpen={(order) => router.push(`/orders/${order}`)} language={language} dir={dir} />
         <DocumentListCard documents={relations.documents} onOpen={(doc) => router.push(`/documents/${doc}`)} language={language} dir={dir} />
         <ProductListCard products={relations.products} language={language} dir={dir} />
         </LayoutRailCards>
@@ -958,6 +1068,12 @@ export default function CompanyDetailPage() {
         open={propertyHistoryOpen}
         onOpenChange={setPropertyHistoryOpen}
         logs={propertyChangeLog}
+        loading={historyLoading}
+        error={historyError}
+        onRetry={() => void loadHistoryPage(propertyChangeLog.length === 0 ? null : historyCursor)}
+        hasMore={historyCursor !== null}
+        onLoadMore={() => void loadHistoryPage(historyCursor)}
+        loadingMore={historyLoadingMore}
         entityLabel="company"
         language={language}
         dir={dir}
@@ -994,7 +1110,7 @@ export default function CompanyDetailPage() {
       </Dialog>
 
       {/* Review and manage associations */}
-      <Dialog open={reviewAssociationsOpen} onOpenChange={setReviewAssociationsOpen}>
+      <Dialog open={reviewAssociationsOpen} onOpenChange={(open) => { setLinkedNow(new Set()); setReviewAssociationsOpen(open) }}>
         <DialogContent className="max-w-3xl" dir={dir}>
           <DialogHeader>
             <DialogTitle>{text("Review and manage associations")}</DialogTitle>
@@ -1002,7 +1118,7 @@ export default function CompanyDetailPage() {
           </DialogHeader>
           <div className="grid grid-cols-2 gap-4">
             <div>
-              <h4 className="font-semibold text-[13px] mb-2 text-foreground">{text("Contacts")} ({linkedContacts.length})</h4>
+              <h4 className="font-semibold text-[13px] mb-2 text-foreground">{text("Contacts")} ({formatCount(language, relatedContacts.total)})</h4>
               <input
                 value={associationSearch}
                 onChange={(e) => setAssociationSearch(e.target.value)}
@@ -1010,79 +1126,58 @@ export default function CompanyDetailPage() {
                 className="w-full mb-2 px-3 py-1.5 text-[13px] rounded border border-input"
               />
               <div className="max-h-48 overflow-y-auto border border-border rounded divide-y divide-border">
-                {linkedContacts
-                  .filter((c) => `${c.first_name}${c.last_name ? ' ' + c.last_name : ''}`?.toLowerCase().includes(associationSearch.toLowerCase()))
-                  .map((c) => (
-                    <div key={c.id} className="flex items-center justify-between px-3 py-2 text-[13px]">
-                      <span>{`${c.first_name}${c.last_name ? ' ' + c.last_name : ''}`}</span>
-                      <button
-                        className="text-destructive hover:underline"
-                        onClick={async () => {
-                          const result = await contactsService.update(c.id, { company_id: null }, workspaceId!)
-                          if (result.error) { toast.error(result.error.message); return }
-                          setLinkedContacts((prev) => prev.filter((x) => x.id !== c.id))
-                          setCandidateContacts((prev) => [...prev, c])
-                          toast.success(text('Unlinked {name}', { name: `${c.first_name}${c.last_name ? ' ' + c.last_name : ''}` }))
-                        }}
-                      >
-                        {text("Unlink")}
-                      </button>
-                    </div>
-                  ))}
-                {candidateContacts
-                  .filter((c) => `${c.first_name}${c.last_name ? ' ' + c.last_name : ''}`?.toLowerCase().includes(associationSearch.toLowerCase()))
-                  .map((c) => (
-                    <div key={c.id} className="flex items-center justify-between px-3 py-2 text-[13px]">
-                      <span>{`${c.first_name}${c.last_name ? ' ' + c.last_name : ''}`}</span>
-                      <button
-                        className="text-primary hover:underline"
-                        onClick={async () => {
-                          const result = await contactsService.update(c.id, { company_id: id }, workspaceId!)
-                          if (result.error) { toast.error(result.error.message); return }
-                          setCandidateContacts((prev) => prev.filter((x) => x.id !== c.id))
-                          setLinkedContacts((prev) => [...prev, c])
-                          toast.success(text('Linked {name}', { name: `${c.first_name}${c.last_name ? ' ' + c.last_name : ''}` }))
-                        }}
-                      >
-                        {text("Link")}
-                      </button>
-                    </div>
-                  ))}
-              </div>
-            </div>
-            <div>
-              <h4 className="font-semibold text-[13px] mb-2 text-foreground">{text("Deals")} ({linkedDeals.length})</h4>
-              <div className="max-h-48 overflow-y-auto border border-border rounded divide-y divide-border">
-                {linkedDeals.map((d) => (
-                  <div key={d.id} className="flex items-center justify-between px-3 py-2 text-[13px]">
-                    <span>{d.title}</span>
-                    <button
-                      className="text-destructive hover:underline"
-                      onClick={async () => {
-                        const result = await dealsService.update(d.id, { company_id: null }, workspaceId!)
-                        if (result.error) { toast.error(result.error.message); return }
-                        setLinkedDeals((prev) => prev.filter((x) => x.id !== d.id))
-                        setCandidateDeals((prev) => [...prev, d])
-                        toast.success(text('Unlinked {name}', { name: d.title }))
-                      }}
-                    >
+                {relatedContacts.items.map((c) => (
+                  <div key={c.id} className="flex items-center justify-between px-3 py-2 text-[13px]">
+                    <span>{contactName(c)}</span>
+                    <button className="text-destructive hover:underline" onClick={() => { void changeLink("contact", c, false) }}>
                       {text("Unlink")}
                     </button>
                   </div>
                 ))}
-                {candidateDeals.map((d) => (
+                {relatedContacts.hasMore && (
+                  <button type="button" className="w-full px-3 py-2 text-[13px] text-primary hover:underline"
+                    onClick={() => { void relatedContacts.loadMore() }}>
+                    {text("Show {count} more", { count: formatCount(language, relatedContacts.total - relatedContacts.items.length) })}
+                  </button>
+                )}
+                {/* Server search over the readable contacts, without the ones linked here. */}
+                {contactCandidates.items.filter((c) => !linkedNow.has(c.id)).map((c) => (
+                  <div key={c.id} className="flex items-center justify-between px-3 py-2 text-[13px]">
+                    <span>{contactName(c)}</span>
+                    <button className="text-primary hover:underline" onClick={() => { void changeLink("contact", c, true) }}>
+                      {text("Link")}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+            <div>
+              <h4 className="font-semibold text-[13px] mb-2 text-foreground">{text("Deals")} ({formatCount(language, relatedDeals.total)})</h4>
+              <input
+                value={dealSearch}
+                onChange={(e) => setDealSearch(e.target.value)}
+                placeholder={text("Search deals...")}
+                className="w-full mb-2 px-3 py-1.5 text-[13px] rounded border border-input"
+              />
+              <div className="max-h-48 overflow-y-auto border border-border rounded divide-y divide-border">
+                {relatedDeals.items.map((d) => (
                   <div key={d.id} className="flex items-center justify-between px-3 py-2 text-[13px]">
                     <span>{d.title}</span>
-                    <button
-                      className="text-primary hover:underline"
-                      onClick={async () => {
-                        const result = await dealsService.update(d.id, { company_id: id }, workspaceId!)
-                        if (result.error) { toast.error(result.error.message); return }
-                        setCandidateDeals((prev) => prev.filter((x) => x.id !== d.id))
-                        setLinkedDeals((prev) => [...prev, d])
-                        toast.success(text('Linked {name}', { name: d.title }))
-                      }}
-                    >
+                    <button className="text-destructive hover:underline" onClick={() => { void changeLink("deal", d, false) }}>
+                      {text("Unlink")}
+                    </button>
+                  </div>
+                ))}
+                {relatedDeals.hasMore && (
+                  <button type="button" className="w-full px-3 py-2 text-[13px] text-primary hover:underline"
+                    onClick={() => { void relatedDeals.loadMore() }}>
+                    {text("Show {count} more", { count: formatCount(language, relatedDeals.total - relatedDeals.items.length) })}
+                  </button>
+                )}
+                {dealCandidates.items.filter((d) => !linkedNow.has(d.id)).map((d) => (
+                  <div key={d.id} className="flex items-center justify-between px-3 py-2 text-[13px]">
+                    <span>{d.title}</span>
+                    <button className="text-primary hover:underline" onClick={() => { void changeLink("deal", d, true) }}>
                       {text("Link")}
                     </button>
                   </div>
@@ -1108,10 +1203,6 @@ export default function CompanyDetailPage() {
               <p className="text-muted-foreground">{text("No data available.")}</p>
             ) : (
               (() => {
-                const contacts = relations.contacts
-                const deals = relations.deals
-                const openDeals = deals.filter((d: any) => !['closed_won', 'closed_lost'].includes(d.stage || ''))
-                const openValue = openDeals.reduce((s: number, d: any) => s + (d.amount ?? d.value ?? 0), 0)
                 const lastActivity = activities.length
                   ? new Date(Math.max(...activities.map((a: any) => new Date(a.created_at || 0).getTime()))).toLocaleDateString(language === 'ar' ? 'ar-EG-u-nu-latn' : 'en-US')
                   : text('None')
@@ -1122,8 +1213,9 @@ export default function CompanyDetailPage() {
                 return (
                   <ul className="list-disc ps-5 space-y-1">
                     <li><strong>{company.name}</strong> ({company.industry || text('No industry')}).</li>
-                    <li>{text('{count} associated contacts.', { count: contacts.length })}</li>
-                    <li>{text('{count} open deals worth {value}.', { count: openDeals.length, value: formatCurrency(openValue) })}</li>
+                    <li>{text('{count} associated contacts.', { count: formatCount(language, relatedContacts.total) })}</li>
+                    <li>{text('{count} open deals worth {value}.', { count: formatCount(language, openDeals.count),
+                      value: openDeals.totals.length ? openDeals.totals.map(total => formatCurrency(total.amount, total.currency)).join(" + ") : formatCurrency(0) })}</li>
                     <li>{text('Last activity: {value}.', { value: lastActivity })}</li>
                     <li>{text('Customer for: {tenure}.', { tenure })}</li>
                   </ul>
@@ -1223,6 +1315,7 @@ export default function CompanyDetailPage() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+      <CompanyConflictCompareHost language={language} dir={dir} />
     </CrmDetailLayout>
   )
 }

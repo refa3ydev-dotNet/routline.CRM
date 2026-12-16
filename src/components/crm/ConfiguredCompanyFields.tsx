@@ -52,6 +52,7 @@ export function ConfiguredCompanyFields({
               <Input
                 id="name"
                 ref={nameInputRef}
+                aria-invalid={Boolean(error) || undefined}
                 value={typeof value === "string" ? value : ""}
                 placeholder={text(namePlaceholder)}
                 onChange={(e) => onChange(field.id, e.target.value)}
@@ -72,6 +73,7 @@ export function ConfiguredCompanyFields({
             >
               <Input
                 id="domain"
+                aria-invalid={Boolean(error) || undefined}
                 value={typeof value === "string" ? value : ""}
                 placeholder={text("e.g. Rootline CRM.com")}
                 onChange={(e) => onChange(field.id, e.target.value)}

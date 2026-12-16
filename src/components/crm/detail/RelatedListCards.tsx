@@ -164,17 +164,23 @@ export function CallListCard({ calls, onOpen, language, dir }: { calls: CallLike
 export function OrderListCard({
   orders,
   onOpen,
+  count,
+  footer,
   language,
   dir,
 }: {
   orders: RelatedOrder[]
   onOpen?: (id: string) => void
+  /** The whole count when the list is paged; defaults to the rows given. */
+  count?: number
+  /** Shown after the rows, e.g. a button that loads the next page. */
+  footer?: React.ReactNode
 } & CrmDisplayProps) {
   const display: CrmDisplayProps = { language, dir }
   return (
     <RelatedCard
       title={displayText(display, "Orders")}
-      count={orders.length}
+      count={count ?? orders.length}
       icon={<ShoppingCart className="w-4 h-4" />}
       tone="info"
       empty={displayText(display, "No orders yet.")}
@@ -196,6 +202,7 @@ export function OrderListCard({
           }
         />
       ))}
+      {footer}
     </RelatedCard>
   )
 }

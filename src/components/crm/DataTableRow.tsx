@@ -18,9 +18,38 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { cn } from "@/lib/utils"
 import { Badge } from "@/components/ui/badge"
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
 import { displayText, type CrmDisplayProps } from "@/lib/application-i18n"
 
 export type TableOption = string | { value: string; label: string; badgeColor?: string; color?: string };
+
+/**
+ * The open cell editor. `rowKey` is the record's own id when the row has one: the editor follows that
+ * record when the rows are re-read or re-ordered, instead of staying on a row position that may now
+ * hold another record. Column cells that open their own editor (calls, notes, orders) still address
+ * it by `rowIndex` alone.
+ */
+export interface EditingCell {
+  rowIndex: number
+  columnId: string
+  value: string
+  rowKey?: string
+  /** The stored value when the editor opened; a different value now means someone saved meanwhile. */
+  startValue?: string
+  /** Set when the last save was refused: the reason, and the draft it refused. */
+  error?: string
+  failedValue?: string
+}
+
+/** The record id a row carries, if any. */
+export function rowKeyOf(original: unknown): string | undefined {
+  const id = (original as { id?: unknown } | null | undefined)?.id
+  return typeof id === "string" || typeof id === "number" ? String(id) : undefined
+}
+
+function sameCell(a: EditingCell, b: EditingCell) {
+  return a.columnId === b.columnId && (a.rowKey !== undefined ? a.rowKey === b.rowKey : a.rowIndex === b.rowIndex)
+}
 
 interface DataTableRowProps<TData> extends CrmDisplayProps {
   row: Row<TData>
@@ -28,14 +57,16 @@ interface DataTableRowProps<TData> extends CrmDisplayProps {
   columnsRef?: unknown
   isSelected: boolean
   onRowClick?: (item: TData) => void
-  editingCell: { rowIndex: number; columnId: string; value: string } | null
-  setEditingCell: (cell: { rowIndex: number; columnId: string; value: string } | null) => void
+  editingCell: EditingCell | null
+  setEditingCell: React.Dispatch<React.SetStateAction<EditingCell | null>>
   onUpdateCellRef: React.MutableRefObject<
     ((row: TData, columnId: string, value: string | number | boolean | null) => Promise<void>) | undefined
   >
   className?: string
   language?: string
   dir?: 'ltr' | 'rtl'
+  /** False when the member may not edit this row: its cells offer no editor, whatever the column allows. */
+  rowEditable?: boolean
 }
 
 function DataTableRowInner<TData>({
@@ -48,12 +79,15 @@ function DataTableRowInner<TData>({
   className,
   language,
   dir,
+  rowEditable = true,
 }: DataTableRowProps<TData>) {
   const [searchTerm, setSearchTerm] = React.useState("")
   const prevEditingCellIdRef = React.useRef<string | null>(null)
-  const text = (value: string) => displayText({ language }, value)
+  const text = (value: string, params?: Record<string, string | number>) => displayText({ language }, value, params)
+  const rowKey = rowKeyOf(row.original)
+  const savingRef = React.useRef(false)
 
-  const editingCellId = editingCell ? `${editingCell.rowIndex}-${editingCell.columnId}` : null
+  const editingCellId = editingCell ? `${editingCell.rowKey ?? editingCell.rowIndex}-${editingCell.columnId}` : null
   if (editingCellId !== prevEditingCellIdRef.current) {
     prevEditingCellIdRef.current = editingCellId
     if (searchTerm) setSearchTerm("")
@@ -68,9 +102,10 @@ function DataTableRowInner<TData>({
       )}
     >
       {row.getVisibleCells().map((cell, cellIdx) => {
-        const isEditing = editingCell?.rowIndex === row.index && editingCell?.columnId === cell.column.id
+        const isEditing = editingCell !== null && editingCell.columnId === cell.column.id &&
+          (editingCell.rowKey !== undefined ? editingCell.rowKey === rowKey : editingCell.rowIndex === row.index)
         const meta = cell.column.columnDef.meta
-        const isEditable = meta?.editable
+        const isEditable = Boolean(meta?.editable) && rowEditable
         const isFirstDataColumn = cellIdx === 1
 
         return (
@@ -162,29 +197,32 @@ function DataTableRowInner<TData>({
                   </DropdownMenu>
                 </div>
               ) : (
-                <input
-                  autoFocus
-                  className="absolute inset-0 w-full h-full px-4 text-[13px] border-2 border-primary outline-none z-30 bg-background"
-                  value={editingCell.value}
-                  onChange={(e) => setEditingCell({ ...editingCell, value: e.target.value })}
-                  onBlur={async () => {
-                    if (editingCell.value !== String(cell.getValue() || "")) {
-                      await onUpdateCellRef.current?.(row.original, cell.column.id, editingCell.value)
+                <TextCellEditor
+                  editingCell={editingCell}
+                  stored={String(cell.getValue() || "")}
+                  text={text}
+                  dir={dir}
+                  onChange={(value) => setEditingCell(prev => prev && sameCell(prev, editingCell) ? { ...prev, value } : prev)}
+                  onCancel={() => setEditingCell(null)}
+                  onCommit={async (cause) => {
+                    const draft = editingCell
+                    const stored = String(cell.getValue() || "")
+                    if (draft.value === stored) { setEditingCell(null); return }
+                    // A refused draft is not sent again just because focus left it: the user retries with Enter.
+                    if (cause === "blur" && draft.error !== undefined && draft.failedValue === draft.value) return
+                    if (savingRef.current) return
+                    savingRef.current = true
+                    try {
+                      await onUpdateCellRef.current?.(row.original, cell.column.id, draft.value)
+                      setEditingCell(prev => prev && sameCell(prev, draft) ? null : prev)
+                    } catch (error) {
+                      // The page refused the save and said why; the draft stays in the cell for another try.
+                      const reason = error instanceof Error ? error.message : ""
+                      setEditingCell(prev => prev && sameCell(prev, draft) ? { ...prev, error: reason, failedValue: draft.value } : prev)
+                    } finally {
+                      savingRef.current = false
                     }
-                    setEditingCell(null)
                   }}
-                  onKeyDown={async (e) => {
-                    if (e.key === 'Enter') {
-                      if (editingCell.value !== String(cell.getValue() || "")) {
-                        await onUpdateCellRef.current?.(row.original, cell.column.id, editingCell.value)
-                      }
-                      setEditingCell(null)
-                    }
-                    if (e.key === 'Escape') {
-                      setEditingCell(null)
-                    }
-                  }}
-                  onClick={(e) => e.stopPropagation()}
                 />
               )
             ) : (
@@ -194,11 +232,8 @@ function DataTableRowInner<TData>({
                   <button
                     onClick={(e) => {
                       e.stopPropagation()
-                      setEditingCell({
-                        rowIndex: row.index,
-                        columnId: cell.column.id,
-                        value: String(cell.getValue() || "")
-                      })
+                      const stored = String(cell.getValue() || "")
+                      setEditingCell({ rowIndex: row.index, rowKey, columnId: cell.column.id, value: stored, startValue: stored })
                     }}
                     className="absolute end-2 top-1/2 -translate-y-1/2 opacity-0 group-hover/cell:opacity-100 transition-opacity cursor-pointer hover:bg-primary/10 rounded p-0.5"
                   >
@@ -214,6 +249,60 @@ function DataTableRowInner<TData>({
         )
       })}
     </TableRow>
+  )
+}
+
+interface TextCellEditorProps {
+  editingCell: EditingCell
+  /** The value stored for this cell now. */
+  stored: string
+  text: (value: string, params?: Record<string, string | number>) => string
+  dir?: "ltr" | "rtl"
+  onChange: (value: string) => void
+  onCancel: () => void
+  onCommit: (cause: "enter" | "blur") => Promise<void>
+}
+
+/**
+ * The text editor of a cell. After a refused save it keeps the draft, marks itself invalid and says
+ * beside the cell why, and — when someone else saved meanwhile — what is stored now, so saving again
+ * is a choice made with the newer value in view.
+ */
+function TextCellEditor({ editingCell, stored, text, dir, onChange, onCancel, onCommit }: TextCellEditorProps) {
+  const refused = editingCell.error !== undefined
+  const changedMeanwhile = editingCell.startValue !== undefined && stored !== editingCell.startValue
+  const notes: string[] = []
+  if (refused) notes.push(editingCell.error || text("The change was not saved."))
+  if (changedMeanwhile) notes.push(text("Saved value is now: {value}", { value: stored || "--" }))
+  if (refused) notes.push(text("Press Enter to try again or Esc to discard."))
+  const input = (
+    <input
+      autoFocus
+      aria-invalid={refused || undefined}
+      className={cn(
+        "absolute inset-0 w-full h-full px-4 text-[13px] border-2 outline-none z-30 bg-background",
+        refused ? "border-destructive" : "border-primary"
+      )}
+      value={editingCell.value}
+      onChange={(e) => onChange(e.target.value)}
+      onBlur={() => { void onCommit("blur") }}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") void onCommit("enter")
+        if (e.key === "Escape") onCancel()
+      }}
+      onClick={(e) => e.stopPropagation()}
+    />
+  )
+  if (notes.length === 0) return input
+  return (
+    <TooltipProvider>
+      <Tooltip open>
+        <TooltipTrigger asChild>{input}</TooltipTrigger>
+        <TooltipContent side="bottom" align="start" dir={dir} className="max-w-sm flex-col items-start text-start">
+          {notes.map((note) => <span key={note}>{note}</span>)}
+        </TooltipContent>
+      </Tooltip>
+    </TooltipProvider>
   )
 }
 

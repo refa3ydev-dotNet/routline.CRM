@@ -18,6 +18,7 @@ import {
   OwnerSelectField,
 } from "@/components/crm/ConfiguredLayoutCommonFields"
 import { displayDir, displayText } from "@/lib/application-i18n"
+import { cn } from "@/lib/utils"
 import {
   TICKET_CATEGORY_OPTIONS,
   TICKET_PIPELINE_OPTIONS,
@@ -84,7 +85,12 @@ export function ConfiguredTicketFields({
           value={effectiveVal}
           onValueChange={(next) => onChange(field.id, next === "__none__" ? "" : next)}
         >
-          <SelectTrigger id={field.id} dir={resolvedDir}>
+          <SelectTrigger
+            id={field.id}
+            dir={resolvedDir}
+            aria-invalid={Boolean(errors[field.id]) || undefined}
+            className={cn(errors[field.id] && "border-destructive focus:ring-destructive/20")}
+          >
             <SelectValue placeholder={placeholder} />
           </SelectTrigger>
           <SelectContent dir={resolvedDir}>
@@ -116,6 +122,7 @@ export function ConfiguredTicketFields({
             <FormField key={field.id} label={label} htmlFor={subjectInputId} required={required} error={error}>
               <Input
                 id={subjectInputId}
+                aria-invalid={Boolean(error) || undefined}
                 value={typeof value === "string" ? value : ""}
                 onChange={(e) => onChange(field.id, e.target.value)}
                 placeholder={text("Enter ticket subject...")}
@@ -198,6 +205,7 @@ export function ConfiguredTicketFields({
             <FormField key={field.id} label={label} htmlFor={field.id} required={required} error={error}>
               <Textarea
                 id={field.id}
+                aria-invalid={Boolean(error) || undefined}
                 value={typeof value === "string" ? value : ""}
                 onChange={(e) => onChange(field.id, e.target.value)}
                 placeholder={text("Describe the issue or request...")}
@@ -212,6 +220,7 @@ export function ConfiguredTicketFields({
             <FormField key={field.id} label={label} htmlFor={field.id} required={required} error={error}>
               <DatePicker
                 dir={resolvedDir}
+                invalid={Boolean(error)}
                 value={typeof value === "string" ? value : ""}
                 onChange={(next) => onChange(field.id, next)}
               />

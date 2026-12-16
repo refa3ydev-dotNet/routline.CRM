@@ -35,7 +35,7 @@ async function renderHeader(props: {
         onSave={() => {}}
         onReset={() => {}}
         saving={props.saving ?? false}
-        hasChanges
+        hasChanges={false}
         title={props.title}
         language={props.language}
         dir={props.dir}

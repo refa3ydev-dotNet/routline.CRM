@@ -4,7 +4,7 @@ import { thrownServiceError } from '@/lib/service-error'
 import type { SavedDealDefinition } from '@/lib/saved-deal-view'
 
 export type SavedViewVisibility = 'private' | 'team' | 'workspace'
-export type SavedViewResource = 'deals' | 'products' | 'tasks' | 'notes' | 'tickets' | 'calls' | 'orders'
+export type SavedViewResource = 'contacts' | 'companies' | 'deals' | 'products' | 'tasks' | 'notes' | 'tickets' | 'calls' | 'orders'
 
 export interface SavedView<TDefinition = SavedDealDefinition> {
   id: string

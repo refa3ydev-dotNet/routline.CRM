@@ -91,6 +91,56 @@ describe('realtime record reconciliation', () => {
     expect(onChange).toHaveBeenCalledExactlyOnceWith({ resources: ['contacts'], resync: false })
   })
 
+  it('reads within the max wait while a steady stream never goes quiet', async () => {
+    const onChange = await mount()
+    // A notice every 200ms keeps resetting the 250ms quiet window.
+    for (let i = 0; i < 3; i++) {
+      await act(async () => {
+        channel.handlers!.onEvent({ ...notice, event_id: `s${i}` })
+        vi.advanceTimersByTime(200)
+      })
+    }
+    expect(onChange).not.toHaveBeenCalled()
+    await act(async () => {
+      channel.handlers!.onEvent({ ...notice, event_id: 's3' })
+      vi.advanceTimersByTime(149)
+    })
+    expect(onChange).not.toHaveBeenCalled()
+    // 750ms after the first notice, even though the last one is only 150ms old.
+    await act(async () => vi.advanceTimersByTime(1))
+    expect(onChange).toHaveBeenCalledExactlyOnceWith({ resources: ['contacts'], resync: false })
+
+    // The cap restarts with the next pending notice instead of carrying the old deadline.
+    onChange.mockClear()
+    await act(async () => {
+      channel.handlers!.onEvent({ ...notice, event_id: 's4' })
+      vi.advanceTimersByTime(249)
+    })
+    expect(onChange).not.toHaveBeenCalled()
+    await act(async () => vi.advanceTimersByTime(1))
+    expect(onChange).toHaveBeenCalledExactlyOnceWith({ resources: ['contacts'], resync: false })
+  })
+
+  it('does not carry a cleared deadline across a resync', async () => {
+    const onChange = await mount()
+    await status('connected')
+    await act(async () => {
+      channel.handlers!.onEvent({ ...notice, event_id: 'r1' })
+      vi.advanceTimersByTime(600)
+    })
+    await status('reconnecting')
+    await status('connected')
+    onChange.mockClear()
+    // A fresh notice waits the full quiet window, not the 150ms left of the old cap.
+    await act(async () => {
+      channel.handlers!.onEvent({ ...notice, event_id: 'r2' })
+      vi.advanceTimersByTime(249)
+    })
+    expect(onChange).not.toHaveBeenCalled()
+    await act(async () => vi.advanceTimersByTime(1))
+    expect(onChange).toHaveBeenCalledExactlyOnceWith({ resources: ['contacts'], resync: false })
+  })
+
   it('invalidates cached rows when an open subscription is revoked', async () => {
     const onChange = await mount()
     await status('connected')

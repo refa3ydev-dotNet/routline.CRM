@@ -13,6 +13,7 @@ import {
 import { CheckSquare, AlertTriangle, Phone, FileText } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { useSettingsLanguage } from '@/components/settings/SettingsLanguageProvider'
+import { codeLabel } from '@/lib/application-i18n'
 import {
   formatBucketLabel,
   formatReportNumber,
@@ -147,7 +148,7 @@ export function ProductivitySection() {
                     formatReportNumber(language, Number(v ?? 0), 0),
                     name === 'completed'
                       ? reportText(language, 'Completed')
-                      : reportText(language, 'Created'),
+                      : codeLabel(language, 'report.tasks.created', 'Created'),
                   ]}
                 />
                 <Bar dataKey="created" fill="#94a3b8" radius={[4, 4, 0, 0]} />

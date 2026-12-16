@@ -15,6 +15,7 @@ import { FormField } from "@/components/shared/FormField"
 import { DatePicker } from "@/components/shared/date-picker"
 import type { FormLayoutField } from "@/services/form-layouts"
 import { applicationText, displayDir } from "@/lib/application-i18n"
+import { cn } from "@/lib/utils"
 
 interface SelectOption {
   value: string
@@ -65,11 +66,14 @@ export function DynamicFormLayoutField({
   const required = Boolean(field.required || field.locked_required)
   const options = parseFieldOptions(field.configuration)
 
+  const invalid = Boolean(error)
+
   if (type === "textarea" || type === "multi_line_text" || type === "richtext" || type === "rich_text") {
     return (
       <FormField label={labelText} htmlFor={field.id} required={required} error={error}>
         <Textarea
           id={field.id}
+          aria-invalid={invalid || undefined}
           value={typeof value === "string" ? value : ""}
           onChange={(e) => onChange(e.target.value)}
           placeholder={placeholder}
@@ -84,6 +88,7 @@ export function DynamicFormLayoutField({
       <FormField label={labelText} required={required} error={error}>
         <label className="flex h-10 items-center gap-2 text-sm text-foreground cursor-pointer select-none">
           <Checkbox
+            aria-invalid={invalid || undefined}
             checked={Boolean(value)}
             onCheckedChange={(checked) => onChange(Boolean(checked))}
           />
@@ -101,7 +106,12 @@ export function DynamicFormLayoutField({
           value={strVal || "__none__"}
           onValueChange={(val) => onChange(val === "__none__" ? "" : val)}
         >
-          <SelectTrigger id={field.id} dir={resolvedDir}>
+          <SelectTrigger
+            id={field.id}
+            dir={resolvedDir}
+            aria-invalid={invalid || undefined}
+            className={cn(invalid && "border-destructive focus:ring-destructive/20")}
+          >
             <SelectValue placeholder={applicationText(language, "Select option")} />
           </SelectTrigger>
           <SelectContent dir={resolvedDir}>
@@ -123,7 +133,13 @@ export function DynamicFormLayoutField({
     const selected = Array.isArray(value) ? value.map(String) : []
     return (
       <FormField label={labelText} required={required} error={error}>
-        <div className="space-y-2 rounded-md border border-border p-3">
+        <div
+          aria-invalid={invalid || undefined}
+          className={cn(
+            "space-y-2 rounded-md border p-3",
+            invalid ? "border-destructive" : "border-border"
+          )}
+        >
           {options.map((opt) => {
             const isChecked = selected.includes(opt.value)
             return (
@@ -153,6 +169,7 @@ export function DynamicFormLayoutField({
       <FormField label={labelText} required={required} error={error}>
         <DatePicker
           dir={resolvedDir}
+          invalid={invalid}
           value={dateVal}
           onChange={(next) => onChange(next)}
         />
@@ -187,6 +204,7 @@ export function DynamicFormLayoutField({
       <Input
         id={field.id}
         type={inputType}
+        aria-invalid={invalid || undefined}
         step={type === "number" || type === "currency" || type === "percent" ? "any" : undefined}
         value={displayValue}
         placeholder={

@@ -27,7 +27,10 @@ const state = vi.hoisted(() => ({
     dir?: string
     segments?: { key: string; label: string }[]
     stats?: { key: string; label: string; value: string }[]
+    keepDraftOnError?: boolean
+    onUpdate?: (patch: Partial<Company>) => Promise<void>
   },
+  update: vi.fn(async () => ({ data: null as Company | null, error: null as null | { message: string; status?: number; code?: string; details?: object } })),
   feed: null as null | { language?: string },
   /** What the account settings would call after the server confirms a language change. */
   applyLanguage: null as null | ((language: string) => void),
@@ -60,6 +63,14 @@ vi.mock("@/hooks/use-record-page-layout", () => ({
 }))
 vi.mock("@/mock", () => ({ mockDb: { getAll: () => [] } }))
 vi.mock("@/lib/api-mode", () => ({ isMockMode: false }))
+// The member's evaluated permissions: nothing until a test grants edit (an unloaded matrix allows nothing).
+const permissionState = vi.hoisted(() => ({ edit: false }))
+vi.mock("@/hooks/use-company-permissions", () => ({
+  useCompanyPermissions: () => ({
+    loaded: permissionState.edit, error: null, canCreate: false, canEdit: permissionState.edit, canDelete: false,
+    canEditRow: () => permissionState.edit, canDeleteRow: () => false,
+  }),
+}))
 vi.mock("@/lib/audit", () => ({ logAudit: vi.fn() }))
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }))
 vi.mock("@/services/personal-profile", () => ({
@@ -72,10 +83,11 @@ vi.mock("@/services/auth", () => ({
   },
 }))
 vi.mock("@/services/companies", () => ({
+  companyVersion: (company?: { version?: string } | null) => ({ ifMatch: company?.version ? `"${company.version}"` : undefined }),
   companiesService: {
     getById: state.getById,
     getAll: async () => ({ data: [], error: null }),
-    update: async () => ({ data: null, error: null }),
+    update: (...args: unknown[]) => state.update(...(args as [])),
     delete: async () => ({ data: null, error: null }),
   },
 }))
@@ -107,19 +119,23 @@ vi.mock("@/components/crm/detail/RecordDetailRail", () => ({
     dir?: string
     segments?: { key: string; label: string }[]
     stats?: { key: string; label: string; value: string }[]
+    keepDraftOnError?: boolean
+    onUpdate?: (patch: Partial<Company>) => Promise<void>
     children?: React.ReactNode
   }) => {
     state.rail = {
       language: props.language, dir: props.dir, segments: props.segments, stats: props.stats,
+      keepDraftOnError: props.keepDraftOnError, onUpdate: props.onUpdate,
     }
     return <div data-rail>{props.children}</div>
   },
 }))
 vi.mock("@/components/crm/detail/CustomCardsRenderer", () => ({ CustomCardsRenderer: () => null }))
 // The relation query reaches five services; the page only needs it to answer "no associations".
+const relationsState = vi.hoisted(() => ({ auditFailed: false }))
 vi.mock("@/components/crm/detail/record-relations", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/components/crm/detail/record-relations")>()
-  return { ...actual, fetchRecordRelations: async () => actual.EMPTY_RELATIONS }
+  return { ...actual, fetchRecordRelations: async () => ({ ...actual.EMPTY_RELATIONS, auditFailed: relationsState.auditFailed }) }
 })
 
 import CompanyDetailPage from "./page"
@@ -179,6 +195,42 @@ async function open(language: 'en' | 'ar') {
   await vi.waitFor(() => expect(state.rail).not.toBeNull())
   return container
 }
+
+it("says when the change log could not be read instead of showing an empty history", async () => {
+  relationsState.auditFailed = true
+  try {
+    const english = await open('en')
+    await vi.waitFor(() => expect(english.textContent).toContain("Changes could not be loaded. The list below may be missing them."))
+    expect(english.querySelector('[role="alert"] button')?.textContent).toBe("Retry")
+    await dispose?.()
+    const arabic = await open('ar')
+    await vi.waitFor(() => expect(arabic.textContent).toContain("تعذّر تحميل التغييرات؛ قد تنقص من القائمة أدناه."))
+  } finally {
+    relationsState.auditFailed = false
+  }
+})
+
+it("shows no failure notice when the change log was read", async () => {
+  const container = await open('en')
+  expect(container.textContent).not.toContain("Changes could not be loaded")
+})
+
+it("keeps a refused sidebar value in its field with the reason in the reader's language", async () => {
+  state.update.mockResolvedValueOnce({ data: null, error: {
+    message: "Code must be uppercase.", status: 400, code: "invalid_record",
+    details: { rule: "uppercase", property: "code", label: "Code" },
+  } })
+  permissionState.edit = true
+  try {
+    await open('ar')
+    expect(state.rail?.keepDraftOnError).toBe(true)
+    // The rail's field keeps the draft only when the save rejects, and shows the rejection's message.
+    await expect(state.rail!.onUpdate!({ custom_fields: { code: "lower" } } as Partial<Company>))
+      .rejects.toMatchObject({ name: "RefusedWrite", message: "«Code» يجب أن يُكتب بأحرف كبيرة." })
+  } finally {
+    permissionState.edit = false
+  }
+})
 
 it("declares its own language and direction and hands them to the rail and the timeline", async () => {
   const container = await open('ar')

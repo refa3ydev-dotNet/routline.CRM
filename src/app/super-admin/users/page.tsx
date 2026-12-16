@@ -349,6 +349,9 @@ export default function UsersPage() {
                       {superAdminText(language, "users.col.twoFactor")}
                     </TableHead>
                     <TableHead className="text-xs font-semibold text-muted-foreground text-start">
+                      {superAdminText(language, "users.col.terms")}
+                    </TableHead>
+                    <TableHead className="text-xs font-semibold text-muted-foreground text-start">
                       {superAdminText(language, "users.col.status")}
                     </TableHead>
                     <TableHead className="text-xs font-semibold text-muted-foreground text-start">
@@ -363,14 +366,14 @@ export default function UsersPage() {
                   {loading ? (
                     Array.from({ length: 5 }).map((_, idx) => (
                       <TableRow key={idx} className="border-b border-border">
-                        <TableCell colSpan={8}>
+                        <TableCell colSpan={9}>
                           <div className="h-6 w-full rounded bg-muted animate-pulse" />
                         </TableCell>
                       </TableRow>
                     ))
                   ) : users.length === 0 ? (
                     <TableRow>
-                      <TableCell colSpan={8} className="py-12">
+                      <TableCell colSpan={9} className="py-12">
                         <EmptyState
                           title={superAdminText(language, "users.emptyTitle")}
                           description={superAdminText(language, "users.emptyDescription")}
@@ -438,6 +441,25 @@ export default function UsersPage() {
                             {u.two_factor_enabled || u.has_passkey
                               ? superAdminText(language, "users.twoFactorEnabled")
                               : superAdminText(language, "users.twoFactorDisabled")}
+                          </Badge>
+                        </TableCell>
+                        <TableCell className="text-start">
+                          <Badge
+                            variant="outline"
+                            title={
+                              u.terms_accepted_at
+                                ? `${formatSaDateTime(language, u.terms_accepted_at)}${u.terms_version ? ` (${u.terms_version})` : ""}`
+                                : undefined
+                            }
+                            className={
+                              u.terms_accepted_at
+                                ? getSaBadgeClassName("sa:user_status", "active")
+                                : "border-border text-muted-foreground bg-muted/40"
+                            }
+                          >
+                            {u.terms_accepted_at
+                              ? superAdminText(language, "users.terms.accepted")
+                              : superAdminText(language, "users.terms.notRecorded")}
                           </Badge>
                         </TableCell>
                         <TableCell className="text-start">

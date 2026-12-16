@@ -11,8 +11,12 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { applicationText, displayDir, displayText } from "@/lib/application-i18n"
+import { cn } from "@/lib/utils"
 import { useFormLayout } from "@/hooks/use-form-layout"
-import { validateRequiredLayoutFields } from "@/components/crm/form-layout-utils"
+import {
+  validateLayoutFields,
+  type LayoutFieldFormatErrorKind,
+} from "@/components/crm/form-layout-utils"
 import type { Profile, ServiceError } from "@/lib/types/crm"
 import type { FormLayoutField, FormLayoutObjectType } from "@/services/form-layouts"
 
@@ -30,6 +34,21 @@ const CORE_REQUIRED_MESSAGE_BY_ID: Record<string, Record<string, string>> = {
   task: { title: "Task title is required" },
   order: { title: "Order name is required" },
   product: { name: "Product name is required" },
+}
+
+const FORMAT_ERROR_MESSAGE_BY_KIND: Record<LayoutFieldFormatErrorKind, string> = {
+  invalid_email: "Enter a valid email address",
+  invalid_url: "Enter a valid URL (e.g. https://example.com)",
+  invalid_number: "Enter a valid number",
+  negative_number: "Enter a non-negative number",
+  invalid_percent: "Enter a value between 0 and 100",
+}
+
+export function formatLayoutFieldFormatError(
+  kind: LayoutFieldFormatErrorKind,
+  language = "en"
+): string {
+  return displayText({ language }, FORMAT_ERROR_MESSAGE_BY_KIND[kind])
 }
 
 export function formatRequiredLayoutFieldError(
@@ -73,11 +92,30 @@ export function useConfiguredLayoutState(
   }, [initialValues])
 
   const validateFields = React.useCallback(
-    (formatRequiredError: (field: FormLayoutField) => string) => {
-      const nextErrors = validateRequiredLayoutFields(
+    (formatRequiredError: (field: FormLayoutField) => string, language?: string) => {
+      const detectedLanguage =
+        language ??
+        (/[\u0600-\u06FF]/.test(
+          formatRequiredError({
+            id: "__locale_probe__",
+            label: "",
+            payload_key: "__locale_probe__",
+            storage_kind: "system",
+            type: "text",
+            field_type: "text",
+            required: true,
+            locked_required: false,
+            selected: true,
+            supported: true,
+          })
+        )
+          ? "ar"
+          : "en")
+      const nextErrors = validateLayoutFields(
         layout.formFields,
         (field) => values[field.id],
-        formatRequiredError
+        formatRequiredError,
+        (_field, kind) => formatLayoutFieldFormatError(kind, detectedLanguage)
       )
       setFieldErrors(nextErrors)
       return Object.keys(nextErrors).length === 0
@@ -133,13 +171,20 @@ export function OwnerSelectField({
   const required = Boolean(field.required || field.locked_required)
   const strVal = typeof value === "string" ? value : ""
 
+  const invalid = Boolean(error)
+
   return (
     <FormField label={fieldDisplayLabel(field, language)} htmlFor={field.id} required={required} error={error}>
       <Select
         value={strVal || "__none__"}
         onValueChange={(next) => onChange(next === "__none__" ? "" : next)}
       >
-        <SelectTrigger id={field.id} dir={resolvedDir}>
+        <SelectTrigger
+          id={field.id}
+          dir={resolvedDir}
+          aria-invalid={invalid || undefined}
+          className={cn(invalid && "border-destructive focus:ring-destructive/20")}
+        >
           <SelectValue placeholder={applicationText(language, "Select owner")} />
         </SelectTrigger>
         <SelectContent dir={resolvedDir}>
@@ -183,6 +228,7 @@ export function LifecycleFormField({
         objectType={objectType}
         value={strVal}
         onChange={onChange}
+        invalid={Boolean(error)}
         language={language}
         dir={dir}
       />

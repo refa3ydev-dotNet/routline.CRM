@@ -57,7 +57,17 @@ export interface EditableFieldProps extends CrmDisplayProps {
    * without affecting the field editors elsewhere.
    */
   triggerClassName?: string
+  /**
+   * When `onSave` throws, a typed value (text, number, email, phone, long text) stays in the editor,
+   * marked invalid, with the thrown reason under it and — when the stored value changed meanwhile —
+   * the value stored now. Off by default: the field then returns to its stored value, as before.
+   * Choice editors (select, owner, date) always return: their draft is a single pick.
+   */
+  keepDraftOnError?: boolean
 }
+
+/** Typed editors whose draft is worth keeping after a refused save. */
+const TYPED_DRAFT = new Set<EditableFieldProps["type"]>(["text", "email", "phone", "number", "textarea", "richtext"])
 
 export function EditableField({
   value,
@@ -72,6 +82,7 @@ export function EditableField({
   pillStyle = "solid",
   trailingAction,
   triggerClassName,
+  keepDraftOnError = false,
   language,
   dir,
 }: EditableFieldProps) {
@@ -79,6 +90,11 @@ export function EditableField({
   const [isEditing, setIsEditing] = React.useState(false)
   const [editValue, setEditValue] = React.useState<string | number | null>(value)
   const [isSaving, setIsSaving] = React.useState(false)
+  // A refused save: its reason and the draft it refused (only with keepDraftOnError).
+  const [refusal, setRefusal] = React.useState<{ reason: string; draft: string | number | null } | null>(null)
+  const [startValue, setStartValue] = React.useState<string | number | null>(value)
+  const keepsDraft = keepDraftOnError && TYPED_DRAFT.has(type)
+  const savingRef = React.useRef(false)
   const inputRef = React.useRef<HTMLInputElement | HTMLTextAreaElement | null>(null)
   const prevValueRef = React.useRef(value)
 
@@ -160,32 +176,62 @@ export function EditableField({
 
   const handleStartEdit = () => {
     setEditValue(value)
+    setStartValue(value)
+    setRefusal(null)
     setIsEditing(true)
   }
 
   const handleRevert = () => {
     setEditValue(prevValueRef.current)
+    setRefusal(null)
     setIsEditing(false)
   }
 
   const handleSave = async (finalValue?: string | number | null) => {
     const valueToSave = finalValue !== undefined ? finalValue : editValue
     if (valueToSave === prevValueRef.current) {
+      setRefusal(null)
       setIsEditing(false)
       return
     }
+    // Disabling the input while saving can blur it; that blur must not send the same value twice.
+    if (savingRef.current) return
+    savingRef.current = true
     setIsSaving(true)
     try {
       await onSave(valueToSave)
       prevValueRef.current = valueToSave
+      setRefusal(null)
       setIsEditing(false)
-    } catch {
-      setEditValue(prevValueRef.current)
-      setIsEditing(false)
+    } catch (error) {
+      if (keepsDraft) {
+        setRefusal({ reason: error instanceof Error ? error.message : "", draft: valueToSave })
+        setEditValue(valueToSave)
+        // The input was disabled while saving; give it back for the next try.
+        requestAnimationFrame(() => inputRef.current?.focus())
+      } else {
+        setEditValue(prevValueRef.current)
+        setIsEditing(false)
+      }
     } finally {
+      savingRef.current = false
       setIsSaving(false)
     }
   }
+
+  // A refused draft is not sent again just because focus left it: the user retries with Enter.
+  const handleBlur = () => {
+    if (refusal && editValue === refusal.draft) return
+    void handleSave()
+  }
+
+  const draftNotes = keepsDraft && isEditing ? (
+    <DraftNotes
+      reason={refusal ? refusal.reason || displayText(display, "The change was not saved.") : null}
+      storedNow={startValue !== value ? (value === null || value === "" ? "--" : String(value)) : null}
+      display={display}
+    />
+  ) : null
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === "Escape") {
@@ -283,10 +329,12 @@ export function EditableField({
             className="min-h-[60px] text-[13px] font-medium resize-none"
             value={editValue ?? ""}
             onChange={(e) => setEditValue(e.target.value)}
-            onBlur={() => handleSave()}
+            onBlur={handleBlur}
             onKeyDown={handleKeyDown}
             disabled={isSaving}
+            aria-invalid={refusal ? true : undefined}
           />
+          {draftNotes}
           {isSaving && (
             <div className="flex items-center gap-1">
               <Loader2 className="h-3 w-3 animate-spin text-muted-foreground" />
@@ -297,7 +345,7 @@ export function EditableField({
       )
     }
 
-    return (
+    const field = (
       <div className="flex items-center gap-1.5">
         {isSaving && <Loader2 className="h-3 w-3 animate-spin text-muted-foreground" />}
         <Input
@@ -309,12 +357,14 @@ export function EditableField({
             const v = type === "number" ? (e.target.value === "" ? null : Number(e.target.value)) : e.target.value
             setEditValue(v)
           }}
-          onBlur={() => handleSave()}
+          onBlur={handleBlur}
           onKeyDown={handleKeyDown}
           disabled={isSaving}
+          aria-invalid={refusal ? true : undefined}
         />
       </div>
     )
+    return draftNotes ? <div className="flex flex-col gap-1">{field}{draftNotes}</div> : field
   }
 
   // Display mode (editable but not currently editing)
@@ -486,4 +536,19 @@ function renderDisplayValue(
     return formatDisplayDate(String(value), display)
   }
   return String(value)
+}
+
+/**
+ * What a kept draft needs said under it: why the save was refused, what is stored now when someone
+ * saved meanwhile, and how to go on.
+ */
+function DraftNotes({ reason, storedNow, display }: { reason: string | null; storedNow: string | null; display: CrmDisplayProps }) {
+  if (!reason && storedNow === null) return null
+  return (
+    <div role={reason ? "alert" : "status"} className="flex flex-col gap-0.5 text-[11px] leading-snug">
+      {reason && <span className="text-destructive">{reason}</span>}
+      {storedNow !== null && <span className="text-muted-foreground">{displayText(display, "Saved value is now: {value}", { value: storedNow })}</span>}
+      {reason && <span className="text-muted-foreground">{displayText(display, "Press Enter to try again or Esc to discard.")}</span>}
+    </div>
+  )
 }

@@ -22,7 +22,7 @@ import { CreateFormLayoutAlerts, CreateFormLayoutGate } from "@/components/crm/C
 import { buildLayoutCreatePayload } from "@/components/crm/form-layout-utils"
 import { serviceErrorText } from "@/lib/service-error"
 import type { Profile } from "@/lib/types/crm"
-import { displayDir, displayLanguage, displayText, type CrmDisplayProps, type TranslationParams } from "@/lib/application-i18n"
+import { dealStageLabel, displayDir, displayLanguage, displayText, type CrmDisplayProps, type TranslationParams } from "@/lib/application-i18n"
 
 type Tab = "create" | "existing"
 
@@ -339,7 +339,11 @@ function DealRow({
 }) {
   const stageKey = deal.stage?.toLowerCase().replace(/ /g, "_") || ""
   // The stage stays a code; only the badge prints a label, and an unknown stage prints as it arrived.
-  const stageLabel = displayText({ language }, STAGE_LABELS[stageKey] ?? deal.stage ?? "—")
+  // A built-in stage uses its deal-stage key (`stage.new` is feminine for a deal); the generic word
+  // "New" serves other records.
+  const stageLabel = STAGE_LABELS[stageKey]
+    ? dealStageLabel(language ?? "en", stageKey, STAGE_LABELS[stageKey])
+    : displayText({ language }, deal.stage ?? "—")
   const stageColor = STAGE_COLORS[stageKey] ?? "bg-muted text-foreground/70"
 
   return (

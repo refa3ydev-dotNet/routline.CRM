@@ -116,6 +116,7 @@ vi.mock("recharts", () => ({
 
 import { SettingsLanguageProvider } from "@/components/settings/SettingsLanguageProvider"
 import { DashboardView } from "./DashboardView"
+import { clearDashboardOverviewCache } from "./useDashboardData"
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -350,6 +351,7 @@ describe("DashboardView integration & localization", () => {
     Element.prototype.hasPointerCapture = () => false
     Element.prototype.releasePointerCapture = () => {}
     state.workspaceId = "ws-1"
+    clearDashboardOverviewCache()
     state.language = "en"
     state.canCreateContacts = true
     state.canCreateDeals = true
@@ -1091,5 +1093,64 @@ describe("DashboardView integration & localization", () => {
     expect(container.textContent).toContain("View Pipeline")
     expect(container.textContent).not.toContain("Restricted access")
     expect(state.realtimeResources).toContain("deals")
+  })
+
+  it("renders cached overview immediately on remount while revalidating in background, without leaking across workspaces", async () => {
+    const initial = makeOverview()
+    let resolveSecond: ((value: { data: DashboardOverview; error: null }) => void) | null = null
+    state.overview
+      .mockResolvedValueOnce({ data: initial, error: null })
+      .mockImplementationOnce(
+        () =>
+          new Promise<{ data: DashboardOverview; error: null }>((resolve) => {
+            resolveSecond = resolve
+          })
+      )
+      .mockImplementationOnce(() => new Promise(() => {}))
+
+    // 1. First visit populates memory cache
+    await renderDashboard()
+    expect(container.textContent).toContain("120")
+
+    // 2. Unmount (simulate navigating away) and remount in the same workspace
+    await act(async () => {
+      root!.unmount()
+    })
+    root = null
+    await renderDashboard()
+
+    // Cached data renders immediately without waiting for the second request
+    expect(container.textContent).toContain("120")
+    expect(state.overview).toHaveBeenCalledTimes(2)
+
+    // Background revalidation updates the rendered count once resolved
+    const refreshed = makeOverview({
+      cards: {
+        ...initial.cards,
+        contacts: {
+          ...initial.cards.contacts,
+          state: "ready",
+          total: 199,
+          duplicated_numbers: 5,
+          new_in_period: 199,
+          trend: null,
+        },
+      },
+    })
+    await act(async () => {
+      resolveSecond?.({ data: refreshed, error: null })
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(container.textContent).toContain("199")
+
+    // 3. Switching to another workspace must never show ws-1 cached data
+    await act(async () => {
+      root!.unmount()
+    })
+    root = null
+    state.workspaceId = "ws-2"
+    await renderDashboard()
+    expect(container.textContent).not.toContain("199")
   })
 })

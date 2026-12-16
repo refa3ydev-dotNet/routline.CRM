@@ -18,6 +18,18 @@ import { personalSecurityService, AccountSecurity, AccountSession } from '@/serv
 import { useSettingsLanguage } from '@/components/settings/SettingsLanguageProvider'
 import { settingsFill } from '@/lib/settings-i18n'
 
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/
+
+function meetsPasswordPolicy(password: string, policy: AccountSecurity['password_policy']): boolean {
+  if (password.length < policy.required_length || password.length > policy.maximum_length) return false
+  if (policy.require_uppercase && !/[A-Z]/.test(password)) return false
+  if (policy.require_lowercase && !/[a-z]/.test(password)) return false
+  if (policy.require_digit && !/[0-9]/.test(password)) return false
+  if (policy.require_non_alphanumeric && !/[^A-Za-z0-9]/.test(password)) return false
+  if (policy.required_unique_chars > 1 && new Set(password).size < policy.required_unique_chars) return false
+  return true
+}
+
 export default function PersonalSecurityPage() {
   const { user, loading: authLoading } = useAuth()
   const { t, dir } = useSettingsLanguage()
@@ -34,10 +46,19 @@ export default function PersonalSecurityPage() {
   const [newPassword, setNewPassword] = React.useState('')
   const [confirmPassword, setConfirmPassword] = React.useState('')
   const [passwordError, setPasswordError] = React.useState<string | null>(null)
+  const [passwordFieldErrors, setPasswordFieldErrors] = React.useState<{
+    current?: string
+    next?: string
+    confirm?: string
+  }>({})
   const [emailOpen, setEmailOpen] = React.useState(false)
   const [emailValue, setEmailValue] = React.useState('')
   const [emailPassword, setEmailPassword] = React.useState('')
   const [emailError, setEmailError] = React.useState<string | null>(null)
+  const [emailFieldErrors, setEmailFieldErrors] = React.useState<{
+    email?: string
+    password?: string
+  }>({})
   const [logoutOpen, setLogoutOpen] = React.useState(false)
   const [logoutError, setLogoutError] = React.useState<string | null>(null)
   const [revokeSession, setRevokeSession] = React.useState<AccountSession | null>(null)
@@ -71,12 +92,38 @@ export default function PersonalSecurityPage() {
   const updatePassword = async (event: React.FormEvent) => {
     event.preventDefault()
     if (busy || !security) return
-    if (newPassword !== confirmPassword) { setPasswordError(t('security.passwordMismatch')); return }
-    if (newPassword.length < security.password_policy.required_length) {
-      setPasswordError(settingsFill(t('security.passwordTooShort'), {
-        count: String(security.password_policy.required_length),
-      })); return
+    const nextErrors: { current?: string; next?: string; confirm?: string } = {}
+    const policy = security.password_policy
+
+    if (!currentPassword) {
+      nextErrors.current = t('security.validation.currentPasswordRequired')
     }
+    if (!newPassword) {
+      nextErrors.next = t('security.validation.newPasswordRequired')
+    } else if (newPassword.length < policy.required_length) {
+      nextErrors.next = settingsFill(t('security.passwordTooShort'), {
+        count: String(policy.required_length),
+      })
+    } else if (newPassword.length > policy.maximum_length) {
+      nextErrors.next = settingsFill(t('security.validation.passwordTooLong'), {
+        count: String(policy.maximum_length),
+      })
+    } else if (!meetsPasswordPolicy(newPassword, policy)) {
+      nextErrors.next = t('security.validation.passwordPolicy')
+    }
+
+    if (!confirmPassword) {
+      nextErrors.confirm = t('security.validation.confirmPasswordRequired')
+    } else if (newPassword !== confirmPassword) {
+      nextErrors.confirm = t('security.passwordMismatch')
+    }
+
+    setPasswordFieldErrors(nextErrors)
+    if (Object.keys(nextErrors).length > 0) {
+      setPasswordError(null)
+      return
+    }
+
     setBusy('password'); setPasswordError(null)
     const result = await personalSecurityService.password(currentPassword, newPassword, confirmPassword)
     if (result.error) { setPasswordError(result.error); setBusy(null); return }
@@ -85,8 +132,20 @@ export default function PersonalSecurityPage() {
   const updateEmail = async (event: React.FormEvent) => {
     event.preventDefault()
     if (busy) return
+    const nextErrors: { email?: string; password?: string } = {}
+    const trimmedEmail = emailValue.trim()
+    if (!trimmedEmail) nextErrors.email = t('security.validation.emailRequired')
+    else if (!EMAIL_REGEX.test(trimmedEmail)) nextErrors.email = t('security.validation.emailInvalid')
+    if (!emailPassword) nextErrors.password = t('security.validation.currentPasswordRequired')
+
+    setEmailFieldErrors(nextErrors)
+    if (Object.keys(nextErrors).length > 0) {
+      setEmailError(null)
+      return
+    }
+
     setBusy('email'); setEmailError(null)
-    const result = await personalSecurityService.email(emailPassword, emailValue.trim())
+    const result = await personalSecurityService.email(emailPassword, trimmedEmail)
     if (result.error) { setEmailError(result.error); setBusy(null); return }
     finish(t('security.emailUpdated'))
   }
@@ -131,7 +190,7 @@ export default function PersonalSecurityPage() {
       <h2 className="mb-2 text-sm font-bold">{t('security.emailAddress')}</h2>
       <p className="mb-3 max-w-[400px] rounded border border-border bg-muted/50 px-3 py-2 text-sm">{security.email}</p>
       <Button variant="outline" disabled={!!busy || !security.has_password} onClick={() => {
-        setEmailValue(security.email); setEmailPassword(''); setEmailError(null); setEmailOpen(true)
+        setEmailValue(security.email); setEmailPassword(''); setEmailError(null); setEmailFieldErrors({}); setEmailOpen(true)
       }}>{t('security.editEmail')}</Button>
       <p className="mt-2 text-xs text-muted-foreground">{security.email_confirmed ? t('security.emailVerified') : t('security.emailNotVerified')}</p>
     </div>
@@ -141,18 +200,69 @@ export default function PersonalSecurityPage() {
         <CardDescription>{t('security.changePasswordDesc')}</CardDescription></CardHeader>
       <CardContent>
         {!security.has_password ? <p className="text-sm">{t('security.noPassword')}</p> :
-          <form onSubmit={updatePassword} className="max-w-[400px] space-y-5">
+          <form onSubmit={updatePassword} noValidate className="max-w-[400px] space-y-5">
             <fieldset disabled={!!busy} className="space-y-5">
-              <div className="space-y-2"><Label htmlFor="current-password">{t('security.currentPassword')}</Label>
-                <Input id="current-password" type="password" autoComplete="current-password" required maxLength={128}
-                  value={currentPassword} onChange={e => setCurrentPassword(e.target.value)} /></div>
-              <div className="space-y-2"><Label htmlFor="new-password">{t('security.newPassword')}</Label>
-                <Input id="new-password" type="password" autoComplete="new-password" required minLength={policy.required_length} maxLength={policy.maximum_length}
-                  value={newPassword} onChange={e => setNewPassword(e.target.value)} />
-                <p className="text-xs text-muted-foreground">{settingsFill(t('security.requirements'), { rules: requirements })}</p></div>
-              <div className="space-y-2"><Label htmlFor="confirm-password">{t('security.confirmPassword')}</Label>
-                <Input id="confirm-password" type="password" autoComplete="new-password" required maxLength={policy.maximum_length}
-                  value={confirmPassword} onChange={e => setConfirmPassword(e.target.value)} /></div>
+              <div className="space-y-1.5">
+                <Label htmlFor="current-password">
+                  {t('security.currentPassword')} <span className="text-destructive">*</span>
+                </Label>
+                <Input
+                  id="current-password"
+                  type="password"
+                  autoComplete="current-password"
+                  maxLength={128}
+                  aria-invalid={Boolean(passwordFieldErrors.current) || undefined}
+                  value={currentPassword}
+                  onChange={e => {
+                    setCurrentPassword(e.target.value)
+                    if (passwordFieldErrors.current) setPasswordFieldErrors(prev => ({ ...prev, current: undefined }))
+                  }}
+                />
+                {passwordFieldErrors.current && (
+                  <p role="alert" className="text-xs text-destructive">{passwordFieldErrors.current}</p>
+                )}
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="new-password">
+                  {t('security.newPassword')} <span className="text-destructive">*</span>
+                </Label>
+                <Input
+                  id="new-password"
+                  type="password"
+                  autoComplete="new-password"
+                  maxLength={policy.maximum_length}
+                  aria-invalid={Boolean(passwordFieldErrors.next) || undefined}
+                  value={newPassword}
+                  onChange={e => {
+                    setNewPassword(e.target.value)
+                    if (passwordFieldErrors.next) setPasswordFieldErrors(prev => ({ ...prev, next: undefined }))
+                  }}
+                />
+                {passwordFieldErrors.next && (
+                  <p role="alert" className="text-xs text-destructive">{passwordFieldErrors.next}</p>
+                )}
+                <p className="text-xs text-muted-foreground">{settingsFill(t('security.requirements'), { rules: requirements })}</p>
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="confirm-password">
+                  {t('security.confirmPassword')} <span className="text-destructive">*</span>
+                </Label>
+                <Input
+                  id="confirm-password"
+                  type="password"
+                  autoComplete="new-password"
+                  maxLength={policy.maximum_length}
+                  aria-invalid={Boolean(passwordFieldErrors.confirm) || undefined}
+                  value={confirmPassword}
+                  onChange={e => {
+                    setConfirmPassword(e.target.value)
+                    if (passwordFieldErrors.confirm) setPasswordFieldErrors(prev => ({ ...prev, confirm: undefined }))
+                  }}
+                />
+                {passwordFieldErrors.confirm && (
+                  <p role="alert" className="text-xs text-destructive">{passwordFieldErrors.confirm}</p>
+                )}
+              </div>
               {passwordError && <p role="alert" className="text-sm text-destructive">{passwordError}</p>}
               <Button type="submit">{busy === 'password' ? t('security.updating') : t('security.updatePassword')}</Button>
             </fieldset>
@@ -187,18 +297,55 @@ export default function PersonalSecurityPage() {
       <Button variant="destructive" disabled={!!busy} onClick={() => { setLogoutError(null); setLogoutOpen(true) }}>{t('security.logoutAll')}</Button>
     </div>
 
-    <Dialog open={emailOpen} onOpenChange={open => { if (!busy) { setEmailOpen(open); setEmailPassword('') } }}>
-      <DialogContent dir={dir} className="max-w-md"><form onSubmit={updateEmail} className="space-y-4">
+    <Dialog open={emailOpen} onOpenChange={open => { if (!busy) { setEmailOpen(open); setEmailPassword(''); setEmailFieldErrors({}); setEmailError(null) } }}>
+      <DialogContent dir={dir} className="max-w-md"><form onSubmit={updateEmail} noValidate className="space-y-4">
         <DialogHeader><DialogTitle>{t('security.editEmail')}</DialogTitle><DialogDescription>
           {t('security.dialogEmailDesc')}
         </DialogDescription></DialogHeader>
         <fieldset disabled={!!busy} className="space-y-4">
-          <div className="space-y-2"><Label htmlFor="new-email">{t('security.newEmail')}</Label><Input id="new-email" type="email" autoComplete="email" dir="ltr"
-            required maxLength={256} value={emailValue} onChange={e => setEmailValue(e.target.value)} /></div>
-          <div className="space-y-2"><Label htmlFor="email-password">{t('security.currentPassword')}</Label><Input id="email-password" type="password"
-            autoComplete="current-password" required maxLength={128} value={emailPassword} onChange={e => setEmailPassword(e.target.value)} /></div>
+          <div className="space-y-1.5">
+            <Label htmlFor="new-email">
+              {t('security.newEmail')} <span className="text-destructive">*</span>
+            </Label>
+            <Input
+              id="new-email"
+              type="email"
+              autoComplete="email"
+              dir="ltr"
+              maxLength={256}
+              aria-invalid={Boolean(emailFieldErrors.email) || undefined}
+              value={emailValue}
+              onChange={e => {
+                setEmailValue(e.target.value)
+                if (emailFieldErrors.email) setEmailFieldErrors(prev => ({ ...prev, email: undefined }))
+              }}
+            />
+            {emailFieldErrors.email && (
+              <p role="alert" className="text-xs text-destructive">{emailFieldErrors.email}</p>
+            )}
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="email-password">
+              {t('security.currentPassword')} <span className="text-destructive">*</span>
+            </Label>
+            <Input
+              id="email-password"
+              type="password"
+              autoComplete="current-password"
+              maxLength={128}
+              aria-invalid={Boolean(emailFieldErrors.password) || undefined}
+              value={emailPassword}
+              onChange={e => {
+                setEmailPassword(e.target.value)
+                if (emailFieldErrors.password) setEmailFieldErrors(prev => ({ ...prev, password: undefined }))
+              }}
+            />
+            {emailFieldErrors.password && (
+              <p role="alert" className="text-xs text-destructive">{emailFieldErrors.password}</p>
+            )}
+          </div>
           {emailError && <p role="alert" className="text-sm text-destructive">{emailError}</p>}
-          <DialogFooter><Button type="button" variant="outline" onClick={() => { setEmailOpen(false); setEmailPassword('') }}>{t('common.cancel')}</Button>
+          <DialogFooter><Button type="button" variant="outline" onClick={() => { setEmailOpen(false); setEmailPassword(''); setEmailFieldErrors({}); setEmailError(null) }}>{t('common.cancel')}</Button>
             <Button type="submit">{busy === 'email' ? t('common.saving') : t('security.saveEmail')}</Button></DialogFooter>
         </fieldset>
       </form></DialogContent>

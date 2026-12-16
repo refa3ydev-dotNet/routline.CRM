@@ -19,6 +19,7 @@ interface LifecycleDropdownProps extends CrmDisplayProps {
   pillStyle?: "solid" | "tinted"
   /** Extra classes for the trigger button (merged last over the defaults). */
   triggerClassName?: string
+  invalid?: boolean
 }
 
 export function LifecycleDropdown({
@@ -29,6 +30,7 @@ export function LifecycleDropdown({
   objectType,
   pillStyle = "solid",
   triggerClassName,
+  invalid,
   language,
   dir,
 }: LifecycleDropdownProps) {
@@ -52,9 +54,14 @@ export function LifecycleDropdown({
         <PopoverTrigger asChild>
           <button
             type="button"
+            role="combobox"
+            aria-expanded={open}
+            aria-controls={`lifecycle-${objectType ?? "contact"}-listbox`}
+            aria-invalid={invalid || undefined}
             className={cn(
               "w-full rounded-sm border border-border px-3 flex items-center justify-between bg-background focus:outline-none focus:ring-2 focus:ring-primary/40 focus:border-primary transition cursor-pointer",
               size === "sm" ? "h-8" : "h-10",
+              invalid && "border-destructive focus:ring-destructive/25 focus:border-destructive",
               triggerClassName
             )}
           >

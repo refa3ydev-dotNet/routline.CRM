@@ -30,7 +30,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip"
 import { TableSettings, getRowHeightClass } from "@/components/crm/TableSettingsDialog"
-import { DataTableRow } from "@/components/crm/DataTableRow"
+import { DataTableRow, rowKeyOf, type EditingCell } from "@/components/crm/DataTableRow"
 import { Pagination } from "@/components/shared/Pagination"
 import { SidebarPreviewButton } from "@/components/crm/SidebarPreviewButton"
 import { changedRowIds, selectionFromIds } from "@/components/crm/row-selection"
@@ -55,6 +55,8 @@ interface CrmDataTableProps<TData, TValue> extends CrmDisplayProps {
   data: TData[]
   onRowClick?: (item: TData) => void
   onUpdateCell?: (row: TData, columnId: string, value: string | number | boolean | null) => Promise<void>
+  /** Whether the member may edit this row; rows it refuses show no cell editor. Every row when omitted. */
+  canEditRow?: (row: TData) => boolean
   onEditingChange?: (editing: boolean) => void
   onEditRow?: (item: TData) => void
   onHistoryClick?: (item: TData) => void
@@ -97,6 +99,7 @@ function CrmDataTableInner<TData, TValue>({
   data,
   onRowClick,
   onUpdateCell,
+  canEditRow,
   onEditingChange,
   onEditRow,
   onHistoryClick,
@@ -129,7 +132,9 @@ function CrmDataTableInner<TData, TValue>({
   const [columnWidths, setColumnWidths] = React.useState<Record<string, number>>({})
   const resizingRef = React.useRef<{ columnId: string; startX: number; startWidth: number } | null>(null)
   const [resizingCol, setResizingCol] = React.useState<string | null>(null)
-  const [editingCell, setEditingCell] = React.useState<{ rowIndex: number, columnId: string, value: string } | null>(null)
+  const [editingCell, setEditingCell] = React.useState<EditingCell | null>(null)
+  // An editor that follows a record closes when the record leaves the rows (deleted, filtered out).
+  if (editingCell?.rowKey !== undefined && !data.some((item) => rowKeyOf(item) === editingCell.rowKey)) setEditingCell(null)
   const editing = editingCell !== null
   React.useEffect(() => { onEditingChange?.(editing) }, [editing, onEditingChange])
   React.useEffect(() => () => { onEditingChange?.(false) }, [onEditingChange])
@@ -345,6 +350,7 @@ function CrmDataTableInner<TData, TValue>({
         editingCell={editingCell}
         setEditingCell={setEditingCell}
         onUpdateCellRef={onUpdateCellRef}
+        rowEditable={canEditRow ? canEditRow(row.original) : true}
         language={language}
         dir={dir}
         className={cn(

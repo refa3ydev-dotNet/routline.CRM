@@ -4,9 +4,9 @@ import React from "react"
 import { X, Search, CheckSquare, Square, ChevronDown, ChevronUp, Loader2 } from "lucide-react"
 import { motion, AnimatePresence } from "framer-motion"
 import { contactsService } from "@/services/contacts"
-import { companiesService } from "@/services/companies"
 import { ConfiguredAssociationCreateForm } from "@/components/crm/ConfiguredAssociationCreateForm"
 import { toast } from "sonner"
+import { serviceErrorText } from "@/lib/service-error"
 import { cn } from "@/lib/utils"
 import { displayText, type CrmDisplayProps, type TranslationParams } from "@/lib/application-i18n"
 
@@ -17,6 +17,8 @@ interface ContactResult {
   first_name: string
   last_name: string
   email: string | null
+  /** Version of the contact as listed; the link is written to the contact with it as If-Match. */
+  version?: string
 }
 
 interface AddContactSheetProps extends CrmDisplayProps {
@@ -76,13 +78,22 @@ export function AddContactSheet({
 
   const visibleContacts = showAll ? filtered : filtered.slice(0, 10)
 
+  // The company link lives on the contact (company_id): it is written to the contact with the version
+  // the user picked, so a newer change to that contact answers 412 instead of being overwritten.
+  const linkContact = (contactId: string, version: string | undefined) =>
+    contactsService.update(contactId, { company_id: companyId }, workspaceId,
+      { ifMatch: version ? `"${version}"` : undefined })
+
   const handleSaveExisting = async () => {
-    if (!selectedId) return
+    const selected = contacts.find(c => c.id === selectedId)
+    if (!selected) return
     setSaving(true)
     try {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const { error } = await companiesService.update(companyId, { contacts: [{ id: selectedId }] } as any, workspaceId!)
-      if (error) throw error
+      const { error } = await linkContact(selected.id, selected.version)
+      if (error) {
+        toast.error(serviceErrorText(language ?? "en", error, text("Failed to associate contact")))
+        return
+      }
       toast.success(text("Contact associated successfully"))
       onSuccess()
       onClose()
@@ -161,10 +172,12 @@ export function AddContactSheet({
                 createFailureMessage={text("Failed to create contact")}
                 associateFailureMessage={text("Contact created but failed to associate with company")}
                 successMessage={text("Contact created and associated")}
-                onAssociate={(createdId) =>
-                  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-                  companiesService.update(companyId, { contacts: [{ id: createdId }] } as any, workspaceId!)
-                }
+                onAssociate={async (createdId) => {
+                  // A new contact's version comes from reading it back, then the link is written with it.
+                  const created = await contactsService.getById(createdId, workspaceId)
+                  if (created.error || !created.data) return { error: created.error ?? new Error("Contact not found") }
+                  return linkContact(createdId, created.data.version)
+                }}
                 onSuccess={onSuccess}
                 onCancel={onClose}
               />

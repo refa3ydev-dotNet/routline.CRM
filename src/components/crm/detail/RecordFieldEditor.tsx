@@ -14,6 +14,8 @@ interface RecordFieldEditorProps<T extends object> extends CrmDisplayProps {
   ownerName: string
   ownerOptions: FieldOption[]
   onUpdate: (patch: Partial<T>) => Promise<void>
+  /** Keeps a refused typed value in the editor with its reason (see `EditableField`). */
+  keepDraftOnError?: boolean
 }
 
 function isRelationKey(key: string): boolean {
@@ -71,6 +73,7 @@ export function RecordFieldEditor<T extends object>({
   ownerName,
   ownerOptions,
   onUpdate,
+  keepDraftOnError,
   language,
   dir,
 }: RecordFieldEditorProps<T>) {
@@ -81,7 +84,10 @@ export function RecordFieldEditor<T extends object>({
       <LifecycleDropdown
         value={(bag.lifecycle_stage as string | null) || null}
         objectType={field.lifecycleObjectType || "contact"}
-        onChange={async (v) => { await onUpdate({ lifecycle_stage: v } as unknown as Partial<T>) }}
+        onChange={async (v) => {
+          // The dropdown does not wait for the save; a refused one was already reported by onUpdate.
+          try { await onUpdate({ lifecycle_stage: v } as unknown as Partial<T>) } catch { /* reported */ }
+        }}
         language={language}
         dir={dir}
       />
@@ -127,6 +133,7 @@ export function RecordFieldEditor<T extends object>({
       options={field.options}
       editable={field.editable}
       layout="stacked"
+      keepDraftOnError={keepDraftOnError}
       language={language}
       dir={dir}
       renderReadonly={format ? () => format(displayValue, displayLanguage({ language })) : undefined}

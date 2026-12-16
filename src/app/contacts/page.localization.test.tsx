@@ -45,6 +45,13 @@ vi.mock("@/services/personal-profile", () => ({
   personalProfileService: { get: async () => ({ language: state.language }) },
 }))
 vi.mock("@/services/auth", () => ({ authService: { listProfiles: async () => ({ data: state.owners }) } }))
+vi.mock("@/services/saved-views", () => ({
+  savedViewsService: {
+    list: async () => [],
+    options: async () => ({ can_create_private: true, can_share: false, teams: [] }),
+    get: async () => { throw new Error("not found") },
+  },
+}))
 vi.mock("@/services/contacts", () => ({
   contactsService: {
     query: state.query,

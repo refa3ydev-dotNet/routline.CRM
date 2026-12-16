@@ -6,7 +6,7 @@ import { useForm, Controller } from "react-hook-form"
 import { zodResolver } from "@hookform/resolvers/zod"
 import { z } from "zod"
 import { toast } from "sonner"
-import { Building2, ArrowLeft } from "lucide-react"
+import { Building2, ArrowLeft, Eye, EyeOff, Copy, Check, Wand2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import {
@@ -34,6 +34,7 @@ import {
   type BillingCurrency,
   type TenantPlan,
 } from "@/services/super-admin/tenants"
+import { superAdminSettingsService } from "@/services/super-admin/settings"
 
 const DEFAULT_PRICES: Record<TenantPlan, Record<BillingCurrency, number>> = {
   starter: { USD: 49, EGP: 2400 },
@@ -45,6 +46,49 @@ const DEFAULT_SEATS: Record<TenantPlan, number> = {
   starter: 5,
   pro: 25,
   enterprise: 100,
+}
+
+const PASSWORD_COMPLEXITY_RE = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{12,128}$/
+
+function generateStrongPassword(length = 16): string {
+  const upper = "ABCDEFGHJKLMNPQRSTUVWXYZ"
+  const lower = "abcdefghijkmnopqrstuvwxyz"
+  const digits = "23456789"
+  const symbols = "!@#$%^&*()-_=+"
+  const all = upper + lower + digits + symbols
+
+  const pick = (charset: string): string => {
+    const buf = new Uint32Array(1)
+    window.crypto.getRandomValues(buf)
+    return charset[buf[0] % charset.length]
+  }
+
+  const chars = [pick(upper), pick(lower), pick(digits), pick(symbols)]
+  for (let i = chars.length; i < length; i++) {
+    chars.push(pick(all))
+  }
+
+  // Fisher-Yates shuffle with CSPRNG
+  const rand = new Uint32Array(chars.length)
+  window.crypto.getRandomValues(rand)
+  for (let i = chars.length - 1; i > 0; i--) {
+    const j = rand[i] % (i + 1)
+    ;[chars[i], chars[j]] = [chars[j], chars[i]]
+  }
+  return chars.join("")
+}
+
+const SERVER_ERROR_FIELD_MAP: Record<string, keyof TenantFormValues> = {
+  invalid_company_name: "companyName",
+  invalid_admin_name: "adminFullName",
+  invalid_admin_email: "adminEmail",
+  owner_inactive: "adminEmail",
+  invalid_admin_phone: "adminPhone",
+  invalid_password: "adminPassword",
+  owner_account_rejected: "adminPassword",
+  invalid_user_limit: "userLimit",
+  invalid_price: "monthlyPrice",
+  trial_end_date_required: "trialEndDate",
 }
 
 function buildTenantSchema(language: string) {
@@ -63,10 +107,13 @@ function buildTenantSchema(language: string) {
         .optional()
         .refine((v) => !v || v.length >= 12, {
           message: superAdminText(language, "tenants.new.adminPasswordMinLength"),
+        })
+        .refine((v) => !v || PASSWORD_COMPLEXITY_RE.test(v), {
+          message: superAdminText(language, "tenants.new.adminPasswordComplexity"),
         }),
       plan: z.enum(["starter", "pro", "enterprise"]),
       currency: z.enum(["USD", "EGP"]),
-      monthlyPrice: z.number().min(0),
+      monthlyPrice: z.number().min(0, superAdminText(language, "tenants.new.monthlyPriceMin")),
       userLimit: z
         .number()
         .min(1, superAdminText(language, "tenants.new.userLimitMin"))
@@ -91,6 +138,8 @@ export default function CreateTenantPage() {
   const dir = superAdminDirection(language)
   const [isSubmitting, setIsSubmitting] = React.useState(false)
   const [submitError, setSubmitError] = React.useState<string | null>(null)
+  const [showPassword, setShowPassword] = React.useState(false)
+  const [copiedPassword, setCopiedPassword] = React.useState(false)
 
   const schema = React.useMemo(() => buildTenantSchema(language), [language])
 
@@ -100,6 +149,9 @@ export default function CreateTenantPage() {
     handleSubmit,
     watch,
     setValue,
+    getValues,
+    setError,
+    setFocus,
     formState: { errors },
   } = useForm<TenantFormValues>({
     resolver: zodResolver(schema),
@@ -121,11 +173,37 @@ export default function CreateTenantPage() {
   const watchedValues = watch()
   const watchedStatus = watchedValues.status
 
+  // Set once the operator picks a plan, so the platform default never overrides their choice.
+  const planChosenRef = React.useRef(false)
+
+  const applyPlan = React.useCallback(
+    (nextPlan: TenantPlan) => {
+      setValue("plan", nextPlan, { shouldValidate: true })
+      setValue("monthlyPrice", DEFAULT_PRICES[nextPlan][getValues("currency")])
+      setValue("userLimit", DEFAULT_SEATS[nextPlan])
+    },
+    [getValues, setValue]
+  )
+
   const handlePlanChange = (nextPlan: TenantPlan) => {
-    setValue("plan", nextPlan, { shouldValidate: true })
-    setValue("monthlyPrice", DEFAULT_PRICES[nextPlan][watchedValues.currency])
-    setValue("userLimit", DEFAULT_SEATS[nextPlan])
+    planChosenRef.current = true
+    applyPlan(nextPlan)
   }
+
+  // New tenants start on the platform's default plan from Settings (default_plan_code).
+  React.useEffect(() => {
+    const controller = new AbortController()
+    superAdminSettingsService
+      .getOverview(controller.signal)
+      .then((overview) => {
+        const plan = overview.general.default_plan_code
+        if (!planChosenRef.current && plan in DEFAULT_SEATS) applyPlan(plan)
+      })
+      .catch(() => {
+        // Keep the built-in plan; the form still works without the platform defaults.
+      })
+    return () => controller.abort()
+  }, [applyPlan])
 
   const handleCurrencyChange = (nextCurrency: BillingCurrency) => {
     setValue("currency", nextCurrency, { shouldValidate: true })
@@ -156,6 +234,11 @@ export default function CreateTenantPage() {
       const message =
         superAdminErrorText(language, parsed, superAdminText(language, "common.saveFailed")) ??
         parsed.message
+      const targetField = parsed.code ? SERVER_ERROR_FIELD_MAP[parsed.code] : undefined
+      if (targetField) {
+        setError(targetField, { type: "server", message })
+        setFocus(targetField)
+      }
       setSubmitError(message)
       toast.error(message)
     } finally {
@@ -165,6 +248,8 @@ export default function CreateTenantPage() {
 
   const inputClass =
     "h-10 bg-background border-border focus:ring-1 focus:ring-primary focus:border-primary transition-all rounded-md"
+  const invalidInputClass =
+    "border-destructive focus:border-destructive focus:ring-destructive"
   const labelClass = "text-[13px] font-semibold text-foreground"
   const errorClass = "text-[12px] text-destructive font-medium mt-1"
   const helperClass = "text-[12px] text-muted-foreground mt-1"
@@ -220,8 +305,9 @@ export default function CreateTenantPage() {
               </label>
               <Input
                 id="companyName"
+                aria-invalid={Boolean(errors.companyName)}
                 {...register("companyName")}
-                className={cn(inputClass, errors.companyName && "border-destructive")}
+                className={cn(inputClass, errors.companyName && invalidInputClass)}
               />
               {errors.companyName && <p className={errorClass}>{errors.companyName.message}</p>}
             </div>
@@ -232,8 +318,9 @@ export default function CreateTenantPage() {
               </label>
               <Input
                 id="adminFullName"
+                aria-invalid={Boolean(errors.adminFullName)}
                 {...register("adminFullName")}
-                className={cn(inputClass, errors.adminFullName && "border-destructive")}
+                className={cn(inputClass, errors.adminFullName && invalidInputClass)}
               />
               {errors.adminFullName && <p className={errorClass}>{errors.adminFullName.message}</p>}
             </div>
@@ -247,8 +334,9 @@ export default function CreateTenantPage() {
                   id="adminEmail"
                   type="email"
                   dir="ltr"
+                  aria-invalid={Boolean(errors.adminEmail)}
                   {...register("adminEmail")}
-                  className={cn(inputClass, errors.adminEmail && "border-destructive")}
+                  className={cn(inputClass, errors.adminEmail && invalidInputClass)}
                 />
                 {errors.adminEmail && <p className={errorClass}>{errors.adminEmail.message}</p>}
               </div>
@@ -257,8 +345,15 @@ export default function CreateTenantPage() {
                 <label htmlFor="adminPhone" className={labelClass}>
                   {superAdminText(language, "tenants.new.adminPhone")}
                 </label>
-                <Input id="adminPhone" dir="ltr" {...register("adminPhone")} className={inputClass} />
+                <Input
+                  id="adminPhone"
+                  dir="ltr"
+                  aria-invalid={Boolean(errors.adminPhone)}
+                  {...register("adminPhone")}
+                  className={cn(inputClass, errors.adminPhone && invalidInputClass)}
+                />
                 <p className={helperClass}>{superAdminText(language, "common.optional")}</p>
+                {errors.adminPhone && <p className={errorClass}>{errors.adminPhone.message}</p>}
               </div>
             </div>
 
@@ -266,14 +361,82 @@ export default function CreateTenantPage() {
               <label htmlFor="adminPassword" className={labelClass}>
                 {superAdminText(language, "tenants.new.adminPassword")}
               </label>
-              <Input
-                id="adminPassword"
-                type="password"
-                dir="ltr"
-                autoComplete="new-password"
-                {...register("adminPassword")}
-                className={cn(inputClass, errors.adminPassword && "border-destructive")}
-              />
+              <div className="relative" dir="ltr">
+                <Input
+                  id="adminPassword"
+                  type={showPassword ? "text" : "password"}
+                  dir="ltr"
+                  autoComplete="new-password"
+                  aria-invalid={Boolean(errors.adminPassword)}
+                  {...register("adminPassword")}
+                  className={cn(
+                    inputClass,
+                    "pe-36 font-mono text-[13px]",
+                    errors.adminPassword && invalidInputClass
+                  )}
+                />
+                <div className="absolute inset-y-0 end-1.5 flex items-center gap-1">
+                  {watchedValues.adminPassword && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          await navigator.clipboard.writeText(watchedValues.adminPassword ?? "")
+                          setCopiedPassword(true)
+                          toast.success(superAdminText(language, "tenants.new.passwordCopied"))
+                          window.setTimeout(() => setCopiedPassword(false), 2000)
+                        } catch {
+                          toast.error(superAdminText(language, "common.saveFailed"))
+                        }
+                      }}
+                      title={superAdminText(language, "tenants.new.copyPassword")}
+                      aria-label={superAdminText(language, "tenants.new.copyPassword")}
+                      className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground transition-colors"
+                    >
+                      {copiedPassword ? (
+                        <Check className="h-3.5 w-3.5 text-emerald-600" />
+                      ) : (
+                        <Copy className="h-3.5 w-3.5" />
+                      )}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    title={superAdminText(
+                      language,
+                      showPassword ? "tenants.new.hidePassword" : "tenants.new.showPassword"
+                    )}
+                    aria-label={superAdminText(
+                      language,
+                      showPassword ? "tenants.new.hidePassword" : "tenants.new.showPassword"
+                    )}
+                    className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground transition-colors"
+                  >
+                    {showPassword ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const generated = generateStrongPassword(16)
+                      setValue("adminPassword", generated, { shouldValidate: true, shouldDirty: true })
+                      setShowPassword(true)
+                      try {
+                        await navigator.clipboard.writeText(generated)
+                        setCopiedPassword(true)
+                        toast.success(superAdminText(language, "tenants.new.passwordGeneratedAndCopied"))
+                        window.setTimeout(() => setCopiedPassword(false), 2000)
+                      } catch {
+                        setCopiedPassword(false)
+                      }
+                    }}
+                    className="inline-flex h-7 items-center gap-1 rounded-md border border-border bg-muted/60 px-2 text-[11px] font-semibold text-foreground hover:bg-accent transition-colors"
+                  >
+                    <Wand2 className="h-3 w-3 text-primary" />
+                    <span>{superAdminText(language, "tenants.new.generatePassword")}</span>
+                  </button>
+                </div>
+              </div>
               <p className={helperClass}>
                 {superAdminText(language, "tenants.new.adminPasswordHintExistingEmail")}
               </p>
@@ -335,9 +498,11 @@ export default function CreateTenantPage() {
                   step="0.01"
                   min={0}
                   dir="ltr"
+                  aria-invalid={Boolean(errors.monthlyPrice)}
                   {...register("monthlyPrice", { valueAsNumber: true })}
-                  className={cn(inputClass, "tabular-nums")}
+                  className={cn(inputClass, "tabular-nums", errors.monthlyPrice && invalidInputClass)}
                 />
+                {errors.monthlyPrice && <p className={errorClass}>{errors.monthlyPrice.message}</p>}
               </div>
 
               <div className="space-y-1.5">
@@ -350,8 +515,9 @@ export default function CreateTenantPage() {
                   min={1}
                   max={100000}
                   dir="ltr"
+                  aria-invalid={Boolean(errors.userLimit)}
                   {...register("userLimit", { valueAsNumber: true })}
-                  className={cn(inputClass, "tabular-nums", errors.userLimit && "border-destructive")}
+                  className={cn(inputClass, "tabular-nums", errors.userLimit && invalidInputClass)}
                 />
                 <p className={helperClass}>{superAdminText(language, "tenants.new.userLimitHint")}</p>
                 {errors.userLimit && <p className={errorClass}>{errors.userLimit.message}</p>}
@@ -397,6 +563,7 @@ export default function CreateTenantPage() {
                   control={control}
                   render={({ field }) => (
                     <DatePicker
+                      dir={dir}
                       value={field.value}
                       onChange={field.onChange}
                       className={cn(inputClass, errors.trialEndDate && "border-destructive")}

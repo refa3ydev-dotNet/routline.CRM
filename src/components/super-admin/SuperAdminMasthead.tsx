@@ -27,6 +27,7 @@ interface SuperAdminMastheadProps {
   workspacesCount: number
   onSignOut: () => Promise<void> | void
   onOpenMobileMenu?: () => void
+  mobileMenuTriggerRef?: React.Ref<HTMLButtonElement>
   accessVerified?: boolean
   showMobileMenu?: boolean
 }
@@ -39,6 +40,7 @@ export function SuperAdminMasthead({
   workspacesCount,
   onSignOut,
   onOpenMobileMenu,
+  mobileMenuTriggerRef,
   accessVerified = false,
   showMobileMenu = true,
 }: SuperAdminMastheadProps) {
@@ -91,6 +93,7 @@ export function SuperAdminMasthead({
             type="button"
             variant="ghost"
             size="icon"
+            ref={mobileMenuTriggerRef}
             onClick={onOpenMobileMenu}
             aria-label={superAdminText(language, "sidebar.open")}
             className="md:hidden shrink-0 text-foreground hover:bg-muted"

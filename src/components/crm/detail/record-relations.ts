@@ -117,6 +117,8 @@ export interface RecordRelations {
   /** Products reachable through a line item of one of the linked deals. */
   products: Array<{ product: RelatedProduct; item: RelatedLineItem }>
   auditEntries: AuditEntry[]
+  /** The record's change log could not be read: an empty auditEntries then means "unknown", not "none". */
+  auditFailed?: boolean
 }
 
 export const EMPTY_RELATIONS: RecordRelations = {
@@ -328,6 +330,7 @@ export async function fetchRecordRelations(query: RelationQuery): Promise<Record
     }))
 
   const auditEntries = (auditRes.data as { data?: AuditEntry[] } | null)?.data || []
+  const auditFailed = Boolean(query.selfId) && Boolean(auditRes.error)
 
   return {
     contacts: resolvedContactList,
@@ -338,6 +341,7 @@ export async function fetchRecordRelations(query: RelationQuery): Promise<Record
     documents: documentList,
     products: productList,
     auditEntries,
+    auditFailed,
   }
 }
 

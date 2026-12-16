@@ -49,6 +49,7 @@ async function registerOwnerAndSignIn(page: Page, label: string) {
           first_name: 'Layout',
           last_name: label,
           workspace_name: workspaceName,
+          accepted_terms: true,
         }),
       })
       return { status: regRes.status, body: await regRes.text() }

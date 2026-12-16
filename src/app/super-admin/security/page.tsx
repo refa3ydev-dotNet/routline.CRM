@@ -179,23 +179,62 @@ export default function SecurityPage() {
     }
   }, [actionFilter, q, auditPage, auditLimit, reloadTick, language])
 
+  const [ipError, setIpError] = React.useState<string | null>(null)
+  const [timeoutError, setTimeoutError] = React.useState<string | null>(null)
+
+  const isValidIpOrCidr = (value: string): boolean => {
+    const [addr, prefix] = value.split("/")
+    if (value.split("/").length > 2 || !addr) return false
+    const isIpv4 = /^((25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(25[0-5]|2[0-4]\d|1?\d?\d)$/.test(addr)
+    const isIpv6 = addr.includes(":") && /^[0-9a-fA-F:]+$/.test(addr)
+    if (!isIpv4 && !isIpv6) return false
+    if (prefix === undefined) return true
+    if (!/^\d+$/.test(prefix)) return false
+    const bits = Number(prefix)
+    return isIpv4 ? bits >= 0 && bits <= 32 : bits >= 0 && bits <= 128
+  }
+
   const handleAddIp = () => {
     const ip = newIp.trim()
-    if (!ip) return
-    if (whitelistedIps.includes(ip)) {
-      toast.error(superAdminText(language, "security.ipDuplicate"))
+    if (!ip) {
+      setIpError(superAdminText(language, "security.validation.ipInvalid"))
       return
     }
+    if (!isValidIpOrCidr(ip)) {
+      setIpError(superAdminText(language, "security.validation.ipInvalid"))
+      return
+    }
+    if (whitelistedIps.includes(ip)) {
+      setIpError(superAdminText(language, "security.ipDuplicate"))
+      return
+    }
+    setIpError(null)
     setWhitelistedIps((prev) => [...prev, ip])
     setNewIp("")
   }
 
   const handleRemoveIp = (ip: string) => {
+    setIpError(null)
     setWhitelistedIps((prev) => prev.filter((item) => item !== ip))
   }
 
   const handleSaveSettings = async () => {
     if (!settings) return
+    let hasError = false
+    if (ipWhitelist && whitelistedIps.length === 0) {
+      setIpError(superAdminText(language, "security.validation.ipListRequired"))
+      hasError = true
+    } else {
+      setIpError(null)
+    }
+    if (!Number.isFinite(sessionTimeout) || sessionTimeout < 5 || sessionTimeout > 480) {
+      setTimeoutError(superAdminText(language, "security.validation.sessionTimeoutRange"))
+      hasError = true
+    } else {
+      setTimeoutError(null)
+    }
+    if (hasError) return
+
     setSavingSettings(true)
     setConflictBanner(false)
     try {
@@ -218,10 +257,13 @@ export default function SecurityPage() {
     } catch (err) {
       const parsed = fromThrown(err, superAdminText(language, "common.saveFailed"))
       if (parsed.status === 412 || parsed.status === 428) setConflictBanner(true)
-      toast.error(
+      const msg =
         superAdminErrorText(language, parsed, superAdminText(language, "common.saveFailed")) ??
-          parsed.message
-      )
+        parsed.message
+      if (parsed.code === "ip_whitelist_locks_out_caller") {
+        setIpError(msg)
+      }
+      toast.error(msg)
     } finally {
       setSavingSettings(false)
     }
@@ -335,29 +377,40 @@ export default function SecurityPage() {
                     </div>
                     {ipWhitelist && (
                       <div className="mt-4 space-y-3">
-                        <div className="flex items-center gap-2">
-                          <Input
-                            value={newIp}
-                            dir="ltr"
-                            onChange={(e) => setNewIp(e.target.value)}
-                            placeholder={superAdminText(language, "security.ipPlaceholder")}
-                            className="max-w-[260px] h-8 text-xs font-mono"
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter") {
-                                e.preventDefault()
-                                handleAddIp()
-                              }
-                            }}
-                          />
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            className="h-8 text-xs font-semibold"
-                            onClick={handleAddIp}
-                          >
-                            {superAdminText(language, "common.add")}
-                          </Button>
+                        <div className="space-y-1.5">
+                          <div className="flex items-center gap-2">
+                            <Input
+                              value={newIp}
+                              dir="ltr"
+                              aria-invalid={Boolean(ipError)}
+                              onChange={(e) => {
+                                setNewIp(e.target.value)
+                                setIpError(null)
+                              }}
+                              placeholder={superAdminText(language, "security.ipPlaceholder")}
+                              className={`max-w-[260px] h-8 text-xs font-mono ${
+                                ipError ? "border-destructive focus-visible:ring-destructive" : ""
+                              }`}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter") {
+                                  e.preventDefault()
+                                  handleAddIp()
+                                }
+                              }}
+                            />
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              className="h-8 text-xs font-semibold"
+                              onClick={handleAddIp}
+                            >
+                              {superAdminText(language, "common.add")}
+                            </Button>
+                          </div>
+                          {ipError && (
+                            <p className="text-[12px] text-destructive font-medium">{ipError}</p>
+                          )}
                         </div>
                         <div className="flex flex-wrap gap-2">
                           {whitelistedIps.map((ip) => (
@@ -381,24 +434,35 @@ export default function SecurityPage() {
                     )}
                   </div>
 
-                  <div className="flex items-center justify-between gap-4 py-3">
-                    <div className="space-y-0.5">
-                      <p className="text-sm font-semibold text-foreground">
-                        {superAdminText(language, "security.sessionTimeoutTitle")}
-                      </p>
-                      <p className="text-xs text-muted-foreground">
-                        {superAdminText(language, "security.sessionTimeoutDesc")}
-                      </p>
+                  <div className="py-3 space-y-1.5">
+                    <div className="flex items-center justify-between gap-4">
+                      <div className="space-y-0.5">
+                        <p className="text-sm font-semibold text-foreground">
+                          {superAdminText(language, "security.sessionTimeoutTitle")}
+                        </p>
+                        <p className="text-xs text-muted-foreground">
+                          {superAdminText(language, "security.sessionTimeoutDesc")}
+                        </p>
+                      </div>
+                      <Input
+                        type="number"
+                        min={5}
+                        max={480}
+                        dir="ltr"
+                        aria-invalid={Boolean(timeoutError)}
+                        value={sessionTimeout}
+                        onChange={(e) => {
+                          setSessionTimeout(Number(e.target.value))
+                          setTimeoutError(null)
+                        }}
+                        className={`w-[90px] h-8 text-xs text-center tabular-nums ${
+                          timeoutError ? "border-destructive focus-visible:ring-destructive" : ""
+                        }`}
+                      />
                     </div>
-                    <Input
-                      type="number"
-                      min={5}
-                      max={480}
-                      dir="ltr"
-                      value={sessionTimeout}
-                      onChange={(e) => setSessionTimeout(Number(e.target.value))}
-                      className="w-[90px] h-8 text-xs text-center tabular-nums"
-                    />
+                    {timeoutError && (
+                      <p className="text-[12px] text-destructive font-medium text-end">{timeoutError}</p>
+                    )}
                   </div>
 
                   <div className="flex justify-end pt-2">

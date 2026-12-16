@@ -61,6 +61,7 @@ async function registerAndLoginOwner(page: Page, label: string) {
           first_name: 'Report',
           last_name: label,
           workspace_name: workspaceName,
+          accepted_terms: true,
         }),
       })
       return res.status

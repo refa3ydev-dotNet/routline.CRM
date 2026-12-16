@@ -22,6 +22,7 @@ vi.mock("@/app/contacts/[id]/add-ticket-sheet", () => ({ AddTicketSheet: () => n
 
 // The factories are hoisted above the module body, so every stub has to be self-contained here.
 vi.mock("@/services/companies", () => ({
+  companyVersion: (company?: { version?: string } | null) => ({ ifMatch: company?.version ? `"${company.version}"` : undefined }),
   companiesService: {
     getById: async () => ({ data: { id: "company-1", name: "Acme Corp", industry: "Software", domain: "acme.com", phone: "+1 555 0100" } }),
     update: async () => ({ data: null }),

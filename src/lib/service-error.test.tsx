@@ -32,6 +32,31 @@ describe('serviceErrorText', () => {
       .toBe('تعذّر إكمال الطلب. تحقّق من الاتصال ثم أعد المحاولة.')
   })
 
+  it('words a broken Property rule around the property label instead of a generic sentence', () => {
+    const refused = (details: object, code = 'invalid_record', status = 400) =>
+      serviceErrorText('ar', { message: 'English reason.', status, code, details })
+    expect(refused({ rule: 'max_chars', property: 'code', label: 'Code', limit: 6 })).toBe('«Code» يجب ألا يزيد على 6 من الأحرف.')
+    expect(refused({ rule: 'uppercase', property: 'code', label: 'Code' })).toBe('«Code» يجب أن يُكتب بأحرف كبيرة.')
+    expect(refused({ rule: 'required', property: 'ref', label: 'المرجع' })).toBe('«المرجع» مطلوب ولا يمكن مسحه.')
+    // 409 alone would claim the record changed; a duplicate value is a different refusal.
+    expect(refused({ rule: 'unique', property: 'ref', label: 'Reference' }, 'value_not_unique', 409))
+      .toBe('يوجد سجل آخر بقيمة «Reference» نفسها.')
+    expect(serviceErrorText('ar', { message: 'Another company already has this value.', status: 409, code: 'value_not_unique' }))
+      .toBe('يوجد سجل آخر بالقيمة نفسها.')
+    // The administrator's own invalid-value message is theirs to word.
+    expect(refused({ rule: 'pattern', property: 'ref', label: 'Reference', message: 'استخدم REF-123.' })).toBe('استخدم REF-123.')
+    // A rule this build does not know falls back to the code's sentence.
+    expect(refused({ rule: 'a_future_rule', label: 'Code' })).toBe('البيانات المرسلة غير صالحة.')
+    expect(serviceErrorText('en', { message: 'Code must be uppercase.', status: 400, code: 'invalid_record', details: { rule: 'uppercase', label: 'Code' } }))
+      .toBe('Code must be uppercase.')
+  })
+
+  it('carries the details of a failure when the transport read them', () => {
+    const details = { rule: 'unique', label: 'Reference' }
+    expect(toServiceError('Duplicate.', 409, 'value_not_unique', details)).toEqual({ message: 'Duplicate.', status: 409, code: 'value_not_unique', details })
+    expect(toServiceError('Duplicate.', 409, 'value_not_unique')).not.toHaveProperty('details')
+  })
+
   it('keeps the server message byte for byte in English', () => {
     const message = 'Company was modified by someone else.'
     expect(serviceErrorText('en', { message, status: 409, code: 'version_conflict' })).toBe(message)

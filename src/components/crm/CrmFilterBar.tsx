@@ -284,15 +284,18 @@ export function CrmFilterBar({
             {text('Sort')}
           </Button>
 
-          <Button
-            variant="outline"
-            size="sm"
-            className="h-9 px-3 font-medium text-[13px] border-border rounded-lg gap-1.5 hidden sm:inline-flex hover:bg-muted/60 transition-colors"
-            onClick={onExportClick}
-          >
-            <Download className="h-3.5 w-3.5" />
-            {text('Export')}
-          </Button>
+          {/* A page without an export handler (or a reader without the grant) gets no dead button. */}
+          {onExportClick && (
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-9 px-3 font-medium text-[13px] border-border rounded-lg gap-1.5 hidden sm:inline-flex hover:bg-muted/60 transition-colors"
+              onClick={onExportClick}
+            >
+              <Download className="h-3.5 w-3.5" />
+              {text('Export')}
+            </Button>
+          )}
 
           {!hideCopyButton && (
             <Button variant="outline" size="icon" className="h-9 w-9 border-border rounded-lg hidden sm:inline-flex hover:bg-muted/60 transition-colors">

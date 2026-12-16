@@ -57,8 +57,10 @@ export interface ContactFilterMetadata {
   time_zone: string
 }
 
+export type ContactSummaryFilter = 'all' | 'unassigned' | 'no_lifecycle' | 'duplicates'
+
 export interface ContactQueryRequest {
-  /** System tab key: all, my or unassigned. Saved views are not supported yet. */
+  /** System tab key: all, my or unassigned. Saved views are loaded via /api/v1/saved-views. */
   view?: { kind?: 'system'; key?: ContactOwnerScope | 'my' }
   search?: string
   where?: ContactFilterNode | null
@@ -66,11 +68,68 @@ export interface ContactQueryRequest {
   page?: { number?: number; size?: number }
   /** IANA zone the server resolves relative date presets in. */
   time_zone?: string
+  /** Optional server-side summary filter applied across the full dataset. */
+  summary?: ContactSummaryFilter
 }
 
 export interface ContactSummary {
   duplicate_emails: number
   without_lifecycle_stage: number
+  unassigned?: number
+  total?: number
+}
+
+export interface ContactBoardColumn {
+  stage_id: string
+  label: string
+  color: string
+  count: number
+  items: Contact[]
+  next_page: number | null
+}
+
+export interface ContactBoardRequest {
+  query?: ContactQueryRequest
+  items_limit?: number
+  board_stages?: string[]
+}
+
+export type ContactBulkAction = 'update' | 'delete' | 'assign'
+
+export interface ContactBulkItemResult {
+  id: string
+  ok: boolean
+  code: string | null
+}
+
+export interface ContactBulkResult {
+  results: ContactBulkItemResult[]
+  succeeded: number
+  failed: number
+}
+
+export interface ContactBulkOptions {
+  fields?: Record<string, unknown>
+  ownerId?: string | null
+}
+
+export interface ContactExportOptions {
+  scope: 'all' | 'filtered' | 'selected'
+  columns?: string[]
+  ids?: string[]
+  query?: ContactQueryRequest
+  signal?: AbortSignal
+}
+
+export interface ContactExportResult {
+  file_name: string
+  content: string
+  row_count: number
+}
+
+export interface ContactRequestOptions {
+  ifMatch?: string
+  signal?: AbortSignal
 }
 
 export interface ContactQueryMeta {
@@ -188,7 +247,7 @@ export const contactsService = {
    * operator and relative date, so the rows, the tab totals and the aggregates come from
    * SQL over the whole filtered set instead of being recomputed over one page.
    */
-  async query(request: ContactQueryRequest) {
+  async query(request: ContactQueryRequest, options?: { signal?: AbortSignal }) {
     const number = request.page?.number ?? 1
     const size = request.page?.size ?? 20
     const sortBy = request.sort?.[0]?.field ?? 'created_at'
@@ -218,7 +277,9 @@ export const contactsService = {
         sort: request.sort,
         page: { number, size },
         time_zone: request.time_zone,
-      }
+        summary: request.summary,
+      },
+      { signal: options?.signal }
     )
 
     if (error) {
@@ -241,6 +302,136 @@ export const contactsService = {
     }
   },
 
+  /**
+   * Server board over lifecycle stages: true whole-column SQL counts and bounded first-page cards
+   * in one consistent snapshot. Pass `board_stages` on drag refresh to refetch only affected columns.
+   */
+  async board(request: ContactBoardRequest, options?: { signal?: AbortSignal }) {
+    const itemsLimit = request.items_limit ?? 20
+    if (isMockMode) {
+      const flat = await this.query({
+        ...(request.query ?? {}),
+        page: { number: 1, size: 500 },
+      }, options)
+      if (flat.error) return { columns: [] as ContactBoardColumn[], meta: flat.meta, error: flat.error }
+      const grouped = new Map<string, Contact[]>()
+      for (const item of flat.data) {
+        const key = item.lifecycle_stage || 'null'
+        const list = grouped.get(key) ?? []
+        list.push(item)
+        grouped.set(key, list)
+      }
+      const columns: ContactBoardColumn[] = [...grouped.entries()].map(([stageId, items]) => ({
+        stage_id: stageId,
+        label: stageId === 'null' ? 'Unassigned' : stageId,
+        color: '#94a3b8',
+        count: items.length,
+        items: items.slice(0, itemsLimit),
+        next_page: items.length > itemsLimit ? 2 : null,
+      }))
+      return { columns, meta: flat.meta, error: null }
+    }
+
+    const { data, error, status, code } = await api.post<{ meta: ContactQueryMeta; columns: ContactBoardColumn[] }>(
+      '/contacts/board',
+      {
+        query: request.query,
+        items_limit: itemsLimit,
+        board_stages: request.board_stages,
+      },
+      { signal: options?.signal }
+    )
+
+    if (error) {
+      const meta: ContactListMeta = { total: 0, page: 1, limit: itemsLimit }
+      return { columns: [] as ContactBoardColumn[], meta, error: toServiceError(error, status, code) }
+    }
+
+    return {
+      columns: data?.columns ?? [],
+      error: null,
+      meta: {
+        page: data?.meta?.page ?? 1,
+        limit: data?.meta?.size ?? itemsLimit,
+        total: data?.meta?.total ?? 0,
+        counts: data?.meta?.counts,
+        summary: data?.meta?.summary,
+        workspaceVisibleTotal: data?.meta?.workspace_visible_total,
+        filteredTotal: data?.meta?.filtered_total,
+      },
+    }
+  },
+
+  /**
+   * One batch of update/delete/assign over explicitly selected contacts with per-record quoted ETag
+   * versions. Per-record conflicts or missing permissions fail individually without aborting the batch.
+   */
+  async bulk(
+    action: ContactBulkAction,
+    items: Contact[],
+    workspace_id?: string,
+    options: ContactBulkOptions = {}
+  ): Promise<{ data: ContactBulkResult | null; error: ReturnType<typeof toServiceError> }> {
+    if (!workspace_id) throw new Error('workspace_id is required')
+    if (items.length === 0) return { data: { results: [], succeeded: 0, failed: 0 }, error: null }
+
+    if (isMockMode) {
+      const results: ContactBulkItemResult[] = []
+      for (const contact of items) {
+        const outcome = action === 'delete'
+          ? await this.delete(contact.id, workspace_id)
+          : await this.update(
+              contact.id,
+              (action === 'assign' ? { owner_id: options.ownerId ?? null } : options.fields ?? {}) as Partial<Contact>,
+              workspace_id
+            )
+        results.push({ id: contact.id, ok: outcome.error === null, code: outcome.error?.code ?? null })
+      }
+      const succeeded = results.filter(r => r.ok).length
+      return { data: { results, succeeded, failed: results.length - succeeded }, error: null }
+    }
+
+    const versions: Record<string, string> = {}
+    for (const contact of items) {
+      if (contact.version) versions[contact.id] = `"${contact.version}"`
+    }
+    const body: Record<string, unknown> = {
+      action,
+      ids: items.map(c => c.id),
+      versions,
+    }
+    if (action === 'update') body.fields = options.fields ?? {}
+    if (action === 'assign') body.owner_id = options.ownerId ?? null
+
+    const { data, error, status, code } = await api.post<{ data: ContactBulkResult }>('/contacts/bulk', body)
+    if (error) return { data: null, error: toServiceError(error, status, code) }
+    return { data: data?.data ?? null, error: null }
+  },
+
+  /**
+   * Audited server CSV export across all readable, filtered, or selected contacts (max 10,000 rows).
+   */
+  async export(options: ContactExportOptions): Promise<{ data: ContactExportResult | null; error: ReturnType<typeof toServiceError> }> {
+    if (isMockMode) {
+      return {
+        data: null,
+        error: toServiceError('Server export is unavailable in mock mode.', 503, 'export_mock_unavailable'),
+      }
+    }
+    const { data, error, status, code } = await api.post<{ data: ContactExportResult }>(
+      '/contacts/export',
+      {
+        scope: options.scope,
+        columns: options.columns,
+        ids: options.ids,
+        query: options.query,
+      },
+      { signal: options.signal }
+    )
+    if (error) return { data: null, error: toServiceError(error, status, code) }
+    return { data: data?.data ?? null, error: null }
+  },
+
   async getById(id: string, workspace_id?: string) {
     if (!workspace_id) throw new Error('workspace_id is required')
     const { data, error, status, code } = await api.get<{ data: Contact }>(`/contacts/${id}`)
@@ -254,18 +445,18 @@ export const contactsService = {
     return { data: data?.data ?? null, error: null } as ServiceResponse<Contact>
   },
 
-  async update(id: string, updates: Partial<Contact>, workspace_id?: string) {
+  async update(id: string, updates: Partial<Contact>, workspace_id?: string, options?: ContactRequestOptions) {
     if (!workspace_id) throw new Error('workspace_id is required')
     const oldRecord = isMockMode ? mockDb.getById('contacts', id) as Contact | null : null
-    const { data, error, status, code } = await api.patch<{ data: Contact }>(`/contacts/${id}`, updates)
+    const { data, error, status, code } = await api.patch<{ data: Contact }>(`/contacts/${id}`, updates, options)
     if (!error && oldRecord) {
       const newRecord = mockDb.getById('contacts', id) as Contact | null
       if (newRecord) {
         const trackedKeys = getTrackedKeys('contact')
         for (const key of trackedKeys) {
           if (key in updates) {
-            const oldVal = (oldRecord as any)[key]
-            const newVal = (newRecord as any)[key]
+            const oldVal = (oldRecord as unknown as Record<string, unknown>)[key]
+            const newVal = (newRecord as unknown as Record<string, unknown>)[key]
             if (String(oldVal ?? '') !== String(newVal ?? '')) {
               propertyHistoryService.log('contact', id, key, newVal, workspace_id)
             }
@@ -277,11 +468,10 @@ export const contactsService = {
     return { data: data?.data ?? null, error: null } as ServiceResponse<Contact>
   },
 
-  // TODO: add `user` param for audit logging once real backend is connected
-  async delete(id: string, workspace_id?: string) {
+  async delete(id: string, workspace_id?: string, options?: ContactRequestOptions) {
     if (!workspace_id) throw new Error('workspace_id is required')
-    const { error, status, code } = await api.delete(`/contacts/${id}`)
-    return { error: toServiceError(error, status, code) }
+    const { error, status, code } = await api.delete(`/contacts/${id}`, options)
+    return { error: error ? toServiceError(error, status, code) : null }
   },
 
   async importCSV(csvData: Partial<Contact>[], workspace_id?: string) {

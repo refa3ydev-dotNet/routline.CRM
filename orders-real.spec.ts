@@ -55,6 +55,7 @@ async function registerTestAccount(page: Page, label: string) {
           first_name: 'Order',
           last_name: label,
           workspace_name: workspaceName,
+          accepted_terms: true,
         }),
       })
       return { status: regRes.status, ok: regRes.ok }
@@ -109,7 +110,7 @@ async function createOrderViaUi(page: Page, title: string, itemName: string, uni
   const sheet = page.getByRole('dialog')
   await expect(sheet).toBeVisible()
 
-  await sheet.locator('#create-order-title').fill(title)
+  await sheet.locator('#order-title').fill(title)
   await sheet.getByPlaceholder('Item name').first().fill(itemName)
 
   const qtyInput = sheet.locator('input[type="number"]').nth(0)

@@ -25,9 +25,21 @@ interface PropertyHistoryDialogProps extends CrmDisplayProps {
   onOpenChange: (open: boolean) => void
   logs: PropertyHistoryEntry[]
   entityLabel: string
+  /** First page still loading: shown instead of the empty state. */
+  loading?: boolean
+  /** A failed read is reported as such, never as "no changes". */
+  error?: string | null
+  onRetry?: () => void
+  /** Older changes exist past the loaded ones. */
+  hasMore?: boolean
+  onLoadMore?: () => void
+  loadingMore?: boolean
 }
 
-export function PropertyHistoryDialog({ open, onOpenChange, logs, entityLabel, language, dir }: PropertyHistoryDialogProps) {
+export function PropertyHistoryDialog({
+  open, onOpenChange, logs, entityLabel, language, dir,
+  loading = false, error = null, onRetry, hasMore = false, onLoadMore, loadingMore = false,
+}: PropertyHistoryDialogProps) {
   const display: CrmDisplayProps = { language, dir }
   const label = displayText(display, entityLabel)
   // The stored timestamp is a value, not copy; only its locale follows the display language.
@@ -42,7 +54,18 @@ export function PropertyHistoryDialog({ open, onOpenChange, logs, entityLabel, l
           </DialogDescription>
         </DialogHeader>
         <div className="max-h-[420px] overflow-y-auto">
-          {logs.length === 0 ? (
+          {loading ? (
+            <p className="text-[13px] text-muted-foreground py-6 text-center" role="status">
+              {displayText(display, "Loading history…")}
+            </p>
+          ) : error && logs.length === 0 ? (
+            <div className="py-6 text-center space-y-3" role="alert">
+              <p className="text-[13px] text-destructive">{error}</p>
+              {onRetry && (
+                <Button variant="outline" size="sm" onClick={onRetry}>{displayText(display, "Retry")}</Button>
+              )}
+            </div>
+          ) : logs.length === 0 ? (
             <p className="text-[13px] text-muted-foreground py-6 text-center">
               {displayText(display, "No changes recorded yet.")}
             </p>
@@ -64,6 +87,21 @@ export function PropertyHistoryDialog({ open, onOpenChange, logs, entityLabel, l
                 </li>
               ))}
             </ul>
+          )}
+          {!loading && logs.length > 0 && error && (
+            <div className="pt-3 text-center space-y-2" role="alert">
+              <p className="text-[13px] text-destructive">{error}</p>
+              {onRetry && (
+                <Button variant="outline" size="sm" onClick={onRetry}>{displayText(display, "Retry")}</Button>
+              )}
+            </div>
+          )}
+          {!loading && !error && hasMore && onLoadMore && (
+            <div className="pt-3 text-center">
+              <Button variant="outline" size="sm" onClick={onLoadMore} disabled={loadingMore}>
+                {loadingMore ? displayText(display, "Loading history…") : displayText(display, "Load older changes")}
+              </Button>
+            </div>
           )}
         </div>
         <DialogFooter>
