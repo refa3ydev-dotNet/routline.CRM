@@ -187,7 +187,7 @@ export function OwnerSelectField({
         >
           <SelectValue placeholder={applicationText(language, "Select owner")} />
         </SelectTrigger>
-        <SelectContent dir={resolvedDir}>
+        <SelectContent dir={resolvedDir} lang={language}>
           {!required && (
             <SelectItem value="__none__">{applicationText(language, noneLabel)}</SelectItem>
           )}

@@ -127,6 +127,25 @@ export interface CompanyHistoryPage {
   next_cursor: string | null
 }
 
+export type CompanyBulkAction = 'update' | 'delete' | 'assign'
+
+export interface CompanyBulkItemResult {
+  id: string
+  ok: boolean
+  code?: string | null
+}
+
+export interface CompanyBulkResult {
+  results: CompanyBulkItemResult[]
+  succeeded: number
+  failed: number
+}
+
+export interface CompanyBulkOptions {
+  fields?: Record<string, unknown>
+  ownerId?: string | null
+}
+
 export interface CompanyRequestOptions {
   /** Quoted version of the row being changed; a missing value is refused as 428 before any request. */
   ifMatch?: string
@@ -335,6 +354,54 @@ export const companiesService = {
     }
     if (error) return { data: null, error: toServiceError(error, status, code, details) } as ServiceResponse<Company>
     return { data: data?.data ?? null, error: null } as ServiceResponse<Company>
+  },
+
+  /**
+   * One batch of update/delete/assign over explicitly selected companies with per-record quoted ETag
+   * versions. Per-record conflicts, validation rules, or missing permissions fail individually
+   * without aborting the batch.
+   */
+  async bulk(
+    action: CompanyBulkAction,
+    items: Company[],
+    workspace_id?: string,
+    options: CompanyBulkOptions = {}
+  ): Promise<{ data: CompanyBulkResult | null; error: ServiceError | null }> {
+    if (!workspace_id) throw new Error('workspace_id is required')
+    if (items.length === 0) return { data: { results: [], succeeded: 0, failed: 0 }, error: null }
+
+    if (isMockMode) {
+      const results: CompanyBulkItemResult[] = []
+      for (const company of items) {
+        const outcome = action === 'delete'
+          ? await this.delete(company.id, workspace_id, companyVersion(company))
+          : await this.update(
+              company.id,
+              (action === 'assign' ? { owner_id: options.ownerId ?? null } : options.fields ?? {}) as Partial<Company>,
+              workspace_id,
+              companyVersion(company)
+            )
+        results.push({ id: company.id, ok: outcome.error === null, code: outcome.error?.code ?? null })
+      }
+      const succeeded = results.filter(r => r.ok).length
+      return { data: { results, succeeded, failed: results.length - succeeded }, error: null }
+    }
+
+    const versions: Record<string, string> = {}
+    for (const company of items) {
+      if (company.version) versions[company.id] = `"${company.version}"`
+    }
+    const body: Record<string, unknown> = {
+      action,
+      ids: items.map(c => c.id),
+      versions,
+    }
+    if (action === 'update') body.fields = options.fields ?? {}
+    if (action === 'assign') body.owner_id = options.ownerId ?? null
+
+    const { data, error, status, code } = await api.post<{ data: CompanyBulkResult }>('/companies/bulk', body)
+    if (error) return { data: null, error: toServiceError(error, status, code) }
+    return { data: data?.data ?? null, error: null }
   },
 
   async delete(id: string, workspace_id?: string, options?: CompanyRequestOptions) {

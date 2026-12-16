@@ -8,6 +8,7 @@ import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Textarea } from "@/components/ui/textarea"
 import DateTimePicker from "@/components/shared/date-time-picker"
+import { ar as arabicLocale } from "date-fns/locale"
 import { toast } from "sonner"
 import { activitiesService } from "@/services/activities"
 import { useSettingsLanguage } from "@/components/settings/SettingsLanguageProvider"
@@ -18,6 +19,7 @@ import {
   pickerCallDateTimeToIso,
 } from "@/lib/field-configs/calls"
 import { displayDir, displayText } from "@/lib/application-i18n"
+import { normalizePhoneDigits, toLatinDigits } from "@/lib/locale-number"
 import { serviceErrorText } from "@/lib/service-error"
 import type { CallDirection } from "@/lib/types/crm"
 import type { ActivityEditorProps } from "./types"
@@ -61,27 +63,27 @@ export function CallEditorSheet({
   const [fieldErrors, setFieldErrors] = React.useState<CallFieldErrors>({})
   const [saving, setSaving] = React.useState(false)
 
-  const validate = (): { ok: boolean; isoDate?: string } => {
+  const validate = (): { ok: boolean; isoDate?: string; normalizedDuration?: string; normalizedPhone?: string } => {
     const nextErrors: CallFieldErrors = {}
     const isoDate = pickerCallDateTimeToIso(callDate)
     if (!callDate.trim() || !isoDate || Number.isNaN(Date.parse(isoDate))) {
       nextErrors.callDate = text("Enter a valid call date & time")
     }
-    const trimmedDuration = duration.trim()
-    if (trimmedDuration && !CALL_DURATION_REGEX.test(trimmedDuration)) {
+    const normalizedDuration = toLatinDigits(duration.trim())
+    if (normalizedDuration && !CALL_DURATION_REGEX.test(normalizedDuration)) {
       nextErrors.duration = text("Enter duration as MM:SS or seconds (e.g. 05:30)")
     }
-    const trimmedPhone = phoneNumber.trim()
-    if (trimmedPhone && !PHONE_REGEX.test(trimmedPhone)) {
+    const normalizedPhone = normalizePhoneDigits(phoneNumber.trim())
+    if (normalizedPhone && !PHONE_REGEX.test(normalizedPhone)) {
       nextErrors.phoneNumber = text("Enter a valid phone number")
     }
 
     setFieldErrors(nextErrors)
-    return { ok: Object.keys(nextErrors).length === 0, isoDate }
+    return { ok: Object.keys(nextErrors).length === 0, isoDate, normalizedDuration, normalizedPhone }
   }
 
   const handleSave = async () => {
-    const { ok, isoDate } = validate()
+    const { ok, isoDate, normalizedDuration, normalizedPhone } = validate()
     if (!ok) return
 
     setSaving(true)
@@ -100,8 +102,8 @@ export function CallEditorSheet({
         ticket_id: entityType === "ticket" ? entityId : undefined,
         call_direction: direction,
         call_outcome: outcome,
-        call_duration: duration.trim() || undefined,
-        phone_number: phoneNumber.trim() || undefined,
+        call_duration: normalizedDuration || undefined,
+        phone_number: normalizedPhone || undefined,
         due_date: isoDate,
         completed: true,
       })
@@ -133,6 +135,7 @@ export function CallEditorSheet({
         side="bottom"
         dir={dir}
         lang={language}
+        closeLabel={text("Close")}
         className="h-[480px] flex flex-col p-0 overflow-hidden"
       >
         <SheetHeader className="px-6 py-3 border-b border-border bg-primary/5 flex-row items-center justify-between space-y-0">
@@ -147,10 +150,10 @@ export function CallEditorSheet({
             <div>
               <Label className="text-xs">{text("Call direction")}</Label>
               <Select dir={dir} value={direction} onValueChange={(v) => setDirection(v as CallDirection)}>
-                <SelectTrigger className="mt-1">
+                <SelectTrigger dir={dir} className="mt-1">
                   <SelectValue />
                 </SelectTrigger>
-                <SelectContent dir={dir}>
+                <SelectContent dir={dir} lang={language}>
                   {CALL_DIRECTION_OPTIONS.map((opt) => (
                     <SelectItem key={opt.value} value={opt.value}>
                       {text(opt.label)}
@@ -163,10 +166,10 @@ export function CallEditorSheet({
             <div>
               <Label className="text-xs">{text("Call outcome")}</Label>
               <Select dir={dir} value={outcome} onValueChange={setOutcome}>
-                <SelectTrigger className="mt-1">
+                <SelectTrigger dir={dir} className="mt-1">
                   <SelectValue />
                 </SelectTrigger>
-                <SelectContent dir={dir}>
+                <SelectContent dir={dir} lang={language}>
                   {CALL_OUTCOME_OPTIONS.map((opt) => (
                     <SelectItem key={opt.value} value={opt.value}>
                       {text(opt.label)}
@@ -180,6 +183,10 @@ export function CallEditorSheet({
               <Label className="text-xs">{text("Call date & time")}</Label>
               <div className="mt-1">
                 <DateTimePicker
+                  dir={dir}
+                  locale={language === "ar" ? arabicLocale : undefined}
+                  dateLabel={text("Call date & time")}
+                  timeLabel={text("Time")}
                   value={callDate}
                   onChange={(val) => {
                     setCallDate(val)
@@ -204,7 +211,7 @@ export function CallEditorSheet({
                   setDuration(e.target.value)
                   if (fieldErrors.duration) setFieldErrors((prev) => ({ ...prev, duration: undefined }))
                 }}
-                placeholder="e.g. 05:30"
+                placeholder={text("e.g. 05:30")}
                 className="mt-1"
               />
               {fieldErrors.duration && (

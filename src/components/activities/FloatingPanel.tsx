@@ -19,6 +19,11 @@ export interface FloatingPanelProps {
   associatedSection?: React.ReactNode
   width?: number
   className?: string
+  dir?: "ltr" | "rtl"
+  lang?: string
+  expandLabel?: string
+  collapseLabel?: string
+  closeLabel?: string
 }
 
 export function FloatingPanel({
@@ -32,6 +37,11 @@ export function FloatingPanel({
   associatedSection,
   width = 720,
   className,
+  dir,
+  lang,
+  expandLabel = "Expand",
+  collapseLabel = "Collapse",
+  closeLabel = "Close",
 }: FloatingPanelProps) {
   const [expanded, setExpanded] = React.useState(false)
   const panelRef = React.useRef<HTMLDivElement>(null)
@@ -95,6 +105,8 @@ export function FloatingPanel({
           <motion.div
             ref={panelRef}
             key="fp-panel"
+            dir={dir}
+            lang={lang}
             initial={{ opacity: 0, scale: 0.97 }}
             animate={{ opacity: 1, scale: 1 }}
             exit={{ opacity: 0, scale: 0.97 }}
@@ -104,7 +116,9 @@ export function FloatingPanel({
               boxShadow: "0 8px 30px rgba(0,0,0,0.12), 0 2px 8px rgba(0,0,0,0.08)",
               ...(expanded
                 ? { left: 24, right: 24, bottom: 24, top: 64 }
-                : { right: 24, bottom: 24 }),
+                : dir === "rtl"
+                  ? { left: 24, bottom: 24 }
+                  : { right: 24, bottom: 24 }),
             }}
             className={cn(
               "fixed z-[201] flex flex-col rounded-xl border border-border bg-background max-h-[85vh]",
@@ -143,7 +157,8 @@ export function FloatingPanel({
                   size="icon"
                   className="h-7 w-7 text-muted-foreground hover:text-foreground"
                   onClick={() => setExpanded((v) => !v)}
-                  title={expanded ? "Collapse" : "Expand"}
+                  title={expanded ? collapseLabel : expandLabel}
+                  aria-label={expanded ? collapseLabel : expandLabel}
                 >
                   {expanded ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
                 </Button>
@@ -153,7 +168,8 @@ export function FloatingPanel({
                   size="icon"
                   className="h-7 w-7 text-muted-foreground hover:text-foreground"
                   onClick={onClose}
-                  title="Close"
+                  title={closeLabel}
+                  aria-label={closeLabel}
                 >
                   <X className="w-4 h-4" />
                 </Button>

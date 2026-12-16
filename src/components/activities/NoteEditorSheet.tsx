@@ -15,6 +15,7 @@ import dynamic from "next/dynamic"
 import { TiptapEditorSkeleton } from "@/components/shared/LoadingSkeleton"
 import { resolveSmartDate } from "@/components/shared/smart-date"
 import { displayDir, displayText } from "@/lib/application-i18n"
+import { useSettingsLanguage } from "@/components/settings/SettingsLanguageProvider"
 import { fromThrown, serviceErrorText } from "@/lib/service-error"
 import { cn } from "@/lib/utils"
 
@@ -53,7 +54,8 @@ export function NoteEditorSheet({
   language: propLanguage,
   dir: propDir,
 }: ActivityEditorProps) {
-  const language = propLanguage ?? "en"
+  const settings = useSettingsLanguage()
+  const language = propLanguage ?? settings.language
   const dir = propDir ?? displayDir({ language })
   const text = (value: string, params?: Record<string, string | number>) =>
     displayText({ language }, value, params)
@@ -132,6 +134,7 @@ export function NoteEditorSheet({
     <Sheet open={open} onOpenChange={(v) => { if (!v) { setContentError(""); onClose() } }}>
       <SheetContent
         dir={dir}
+        lang={language}
         side={dir === "rtl" ? "left" : "right"}
         closeLabel={text("Close")}
         className="sm:max-w-lg flex flex-col gap-0 p-0"
@@ -186,10 +189,10 @@ export function NoteEditorSheet({
                 {text("Create a")}
               </Label>
               <Select dir={dir} value={todoType} onValueChange={setTodoType}>
-                <SelectTrigger className="h-8 w-20 text-xs border-border">
+                <SelectTrigger dir={dir} className="h-8 min-w-20 text-xs border-border">
                   <SelectValue />
                 </SelectTrigger>
-                <SelectContent dir={dir}>
+                <SelectContent dir={dir} lang={language}>
                   <SelectItem value="todo">{text("todo")}</SelectItem>
                   <SelectItem value="call">{text("call")}</SelectItem>
                   <SelectItem value="email">{text("email")}</SelectItem>
@@ -197,7 +200,7 @@ export function NoteEditorSheet({
               </Select>
               <span className="text-muted-foreground">{text("task to follow up")}</span>
               <span className="font-semibold text-foreground">
-                {propLanguage
+                {propLanguage || language === "ar"
                   ? text("In 3 business days ({weekday})", { weekday: followUpWeekday })
                   : "In 3 business days (Thursday)"}
               </span>
@@ -215,7 +218,7 @@ export function NoteEditorSheet({
           {/* Footer */}
           <div className="shrink-0 px-4 py-3 border-t border-border bg-muted/30 flex items-center justify-between">
             <span className="text-xs text-muted-foreground">
-              {language === "ar" ? `${dateStr} • ${timeStr} GMT+2` : `${dateStr} at ${timeStr} GMT+2`}
+              {language === "ar" ? `${dateStr} • ${timeStr}` : `${dateStr} at ${timeStr} GMT+2`}
             </span>
             <Button
               onClick={handleSave}

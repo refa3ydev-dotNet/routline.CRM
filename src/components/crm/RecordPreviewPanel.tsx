@@ -706,8 +706,14 @@ function PreviewQuickActions({
 
 function getActionsForType(recordType: RecordType): { label: string; icon: React.ElementType; key: string }[] {
   switch (recordType) {
-    case "contact":
     case "company":
+      return [
+        { label: "Note", icon: StickyNote, key: "note" },
+        { label: "Call", icon: Phone, key: "call" },
+        { label: "Ticket", icon: TicketCheck, key: "ticket" },
+        { label: "Task", icon: ListTodo, key: "task" },
+      ]
+    case "contact":
     case "deal":
     case "ticket":
       return [

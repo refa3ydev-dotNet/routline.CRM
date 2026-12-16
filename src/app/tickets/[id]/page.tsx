@@ -208,6 +208,7 @@ export default function TicketDetailPage() {
 
       const fetchedRelations = await fetchRecordRelations({
         selfId: id,
+        recordType: "ticket",
         ticketIds: [id],
         contactIds: ticketData?.contact_id ? [ticketData.contact_id] : [],
         includeContactDeals: true,

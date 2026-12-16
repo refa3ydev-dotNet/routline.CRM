@@ -20,7 +20,7 @@ import {
 
 import { CrmPageHeader, CrmPageLayout, CrmPageContent } from "@/components/crm/CrmPageLayout"
 import { CrmTabs } from "@/components/crm/CrmTabs"
-import { CrmFilterBar, GenericActiveFilter } from "@/components/crm/CrmFilterBar"
+import { CrmFilterBar, GenericActiveFilter, type MoreFilterCategory } from "@/components/crm/CrmFilterBar"
 import { CrmFilterSidebar, SidebarFilterConfig, SidebarFilterCategory } from "@/components/crm/CrmFilterSidebar"
 import { CrmColumnEditor, ColumnItem } from "@/components/crm/CrmColumnEditor"
 const CrmBoardView = dynamic(
@@ -36,7 +36,9 @@ const BOARD_ITEMS_PER_STAGE = 20
 const SORTABLE_COLUMNS: Record<string, string> = {
   name: "name",
   industry: "industry",
+  owner: "owner",
   phone: "phone",
+  lifecycle_stage: "lifecycle_stage",
   createDate: "created_at",
   created_at: "created_at",
   updated_at: "updated_at",
@@ -47,6 +49,17 @@ const NO_IDS: string[] = []
 const UNCOUNTED = "—"
 /** Property filters the list endpoint applies; any other active filter is reported as not applied. */
 const APPLIED_PROPERTIES = new Set(["owner", "lifecycle_stage"])
+/** Sentinel values stored inside `filters.properties` for unassigned owner and no-stage selections. */
+const UNASSIGNED_OWNER_VALUE = "unassigned"
+const NO_STAGE_VALUE = "__no_stage__"
+
+/** Normalizes DateQuickFilter preset codes to the state values `buildCompanyFilter` translates. */
+function normalizeQuickDateRange(value: string): DateRangeFilter {
+  if (!value) return "all"
+  if (value === "last_30_days") return "last_30"
+  if (value === "last_90_days") return "last_90"
+  return value as DateRangeFilter
+}
 
 import { useCrmFilters } from "@/hooks/use-crm-filters"
 import { SummaryStatsBar, type SummaryStat } from "@/components/crm/SummaryStatsBar"
@@ -74,7 +87,14 @@ const TaskEditorSheet = dynamic(
   { ssr: false }
 )
 
-import { companiesService, companyVersion, type CompanyBoardColumn, type CompanyBoardQuery } from "@/services/companies"
+import {
+  companiesService,
+  companyVersion,
+  type CompanyBoardColumn,
+  type CompanyBoardQuery,
+  type CompanyBulkItemResult,
+  type CompanyBulkResult,
+} from "@/services/companies"
 import type { BoardColumn } from "@/components/crm/CrmBoardView"
 import { RefusedWrite, reportCompanyWriteError } from "./company-write-error"
 import { CompanyConflictCompareHost, canCompareCompany, companyFieldCaption, openCompanyCompare } from "./company-conflict-compare"
@@ -84,6 +104,7 @@ import { authService } from "@/services/auth"
 import { useLifecycleStages } from "@/hooks/use-lifecycle-stages"
 import { useSettingsLanguage } from "@/components/settings/SettingsLanguageProvider"
 import { applicationText, formatCount } from "@/lib/application-i18n"
+import { normalizePhoneDigits, parseLocaleNumber } from "@/lib/locale-number"
 import { filterUnavailableReason, filterFieldLabel, filterGroupLabel } from "@/lib/crm-filter-labels"
 import { fromThrown, serviceErrorText, toServiceError } from "@/lib/service-error"
 import { Company, Profile, ServiceError } from "@/lib/types/crm"
@@ -347,6 +368,7 @@ export default function CompaniesPage() {
     toggleProperty,
     setProperty,
     updateDateRange,
+    updateCustomDateRange,
     updateNumber,
     clearAll,
     removeAdvancedFilter,
@@ -373,8 +395,18 @@ export default function CompaniesPage() {
 
   // One server query per list render: base view, simple filters, search, sort and page.
   const baseView: CompanyBaseView = isSystemCompanyView(activeTab) ? COMPANY_SYSTEM_TABS[activeTab] : viewBase
-  const ownerFilterIds = filters.properties["owner"] ?? NO_IDS
-  const stageFilterIds = filters.properties["lifecycle_stage"] ?? NO_IDS
+  const rawOwnerSelection = filters.properties["owner"] ?? NO_IDS
+  const ownerUnassigned = rawOwnerSelection.includes(UNASSIGNED_OWNER_VALUE)
+  const ownerFilterIds = React.useMemo(() => {
+    const ids = rawOwnerSelection.filter(id => id !== UNASSIGNED_OWNER_VALUE)
+    return ids.length > 0 ? ids : NO_IDS
+  }, [rawOwnerSelection])
+  const rawStageSelection = filters.properties["lifecycle_stage"] ?? NO_IDS
+  const stageUnassigned = rawStageSelection.includes(NO_STAGE_VALUE)
+  const stageFilterIds = React.useMemo(() => {
+    const ids = rawStageSelection.filter(id => id !== NO_STAGE_VALUE)
+    return ids.length > 0 ? ids : NO_IDS
+  }, [rawStageSelection])
 
   // The catalog is the server's own statement of what can be filtered. A field it marks unavailable
   // is never sent, and the notice beside the table keeps naming it instead of dropping it silently.
@@ -388,12 +420,39 @@ export default function CompaniesPage() {
     return () => { active = false }
   }, [workspaceId])
 
+  const { normalizedNumbers, invalidNumberFilterIds } = React.useMemo(() => {
+    const normalized: GenericCrmFilters["numbers"] = {}
+    const invalidIds = new Set<string>()
+    for (const [id, bounds] of Object.entries(filters.numbers)) {
+      if (!bounds) continue
+      const rawMin = bounds.min?.trim() ?? ""
+      const rawMax = bounds.max?.trim() ?? ""
+      let nextMin = ""
+      let nextMax = ""
+      if (rawMin) {
+        const parsedMin = parseLocaleNumber(rawMin, { allowNegative: false })
+        if (parsedMin.ok) nextMin = String(parsedMin.value)
+        else invalidIds.add(id)
+      }
+      if (rawMax) {
+        const parsedMax = parseLocaleNumber(rawMax, { allowNegative: false })
+        if (parsedMax.ok) nextMax = String(parsedMax.value)
+        else invalidIds.add(id)
+      }
+      normalized[id] = { min: nextMin, max: nextMax }
+    }
+    return { normalizedNumbers: normalized, invalidNumberFilterIds: invalidIds }
+  }, [filters.numbers])
+
   const filterBuild = React.useMemo(() => {
     const fields = new Map((filterCatalog?.fields ?? []).map(field => [field.key, field]))
     // Before the catalog answers, the server still validates the document; the catalog only narrows
-    // what this page is willing to send.
-    return buildCompanyFilter(filters, field => !filterCatalog || fields.get(field)?.available === true)
-  }, [filters, filterCatalog])
+    // what this page is willing to send. Invalid number bounds are excluded and reported inline.
+    return buildCompanyFilter(
+      { ...filters, numbers: normalizedNumbers },
+      field => !filterCatalog || fields.get(field)?.available === true
+    )
+  }, [filters, normalizedNumbers, filterCatalog])
 
   const sortKey = SORTABLE_COLUMNS[sorting[0]?.id ?? ""]
   const sortBy = sortKey ?? "created_at"
@@ -405,7 +464,8 @@ export default function CompaniesPage() {
   const requestLimit = isBoard ? BOARD_ITEMS_PER_STAGE : pageSize
 
   const queryKey = [
-    activeTab, debouncedSearch, ownerFilterIds.join(","), stageFilterIds.join(","),
+    activeTab, debouncedSearch, ownerFilterIds.join(","), ownerUnassigned ? "1" : "0",
+    stageFilterIds.join(","), stageUnassigned ? "1" : "0",
     sortBy, sortDir, requestLimit, summaryFilter ?? "", JSON.stringify(filterBuild.document),
   ].join("|")
   const page = pageState.key === queryKey ? pageState.page : 1
@@ -453,17 +513,52 @@ export default function CompaniesPage() {
 
   // C5: the query on screen as a saved-view definition (the filter document the list sends, so the
   // server checks it with the list's own engine), and the way back from a stored one.
-  const viewDefinition = React.useMemo<SavedCompanyDefinition>(() => encodeCompanyDefinition({
-    filters, baseView, viewMode, document: filterBuild.document, summary: summaryFilter,
-    sortBy, sortDir, columns: visibleColumnIds, frozen: frozenCount, color: viewColor,
-  }), [filters, baseView, viewMode, filterBuild.document, summaryFilter, sortBy, sortDir, visibleColumnIds, frozenCount, viewColor])
+  const viewDefinition = React.useMemo<SavedCompanyDefinition>(() => {
+    const encoded = encodeCompanyDefinition({
+      filters: {
+        ...filters,
+        properties: {
+          ...filters.properties,
+          owner: ownerFilterIds,
+          lifecycle_stage: stageFilterIds,
+        },
+      },
+      baseView, viewMode, document: filterBuild.document, summary: summaryFilter,
+      sortBy, sortDir, columns: visibleColumnIds, frozen: frozenCount, color: viewColor,
+    })
+    return {
+      ...encoded,
+      filters: {
+        ...encoded.filters,
+        owner_unassigned: ownerUnassigned,
+        stage_unassigned: stageUnassigned,
+      },
+    }
+  }, [filters, ownerFilterIds, ownerUnassigned, stageFilterIds, stageUnassigned, baseView, viewMode, filterBuild.document, summaryFilter, sortBy, sortDir, visibleColumnIds, frozenCount, viewColor])
 
   const applySavedView = React.useCallback(
     (id: string, next: SavedCompanyDefinition, cachedFilters?: GenericCrmFilters) => {
       const decoded = decodeCompanyDefinition(next)
+      const restoredProperties = { ...decoded.filters.properties }
+      if (next.filters.owner_unassigned) {
+        const existingOwners = restoredProperties.owner ?? []
+        if (!existingOwners.includes(UNASSIGNED_OWNER_VALUE)) {
+          restoredProperties.owner = [UNASSIGNED_OWNER_VALUE, ...existingOwners]
+        }
+      }
+      if (next.filters.stage_unassigned) {
+        const existingStages = restoredProperties.lifecycle_stage ?? []
+        if (!existingStages.includes(NO_STAGE_VALUE)) {
+          restoredProperties.lifecycle_stage = [NO_STAGE_VALUE, ...existingStages]
+        }
+      }
+      const restoredFilters: GenericCrmFilters = {
+        ...decoded.filters,
+        properties: restoredProperties,
+      }
       setViewBase(next.base_view)
       setViewMode(next.view_mode)
-      replaceFilters(cachedFilters ?? decoded.filters, id)
+      replaceFilters(cachedFilters ?? restoredFilters, id)
       setSummaryFilter(decoded.summary)
       setSorting(decoded.sorting)
       // A system tab shows the member's own columns again; a saved view shows its own.
@@ -616,12 +711,16 @@ export default function CompaniesPage() {
       try {
         if (isBoard) {
           const query: CompanyBoardQuery = {
-            workspace_id: workspaceId!, search: debouncedSearch, baseView, ownerIds: ownerFilterIds,
-            lifecycleStages: stageFilterIds, sortBy, sortDir, filter: filterBuild.document,
+            workspace_id: workspaceId!, search: debouncedSearch, baseView,
+            ownerIds: ownerFilterIds, ownerUnassigned,
+            lifecycleStages: stageFilterIds, stageUnassigned,
+            sortBy, sortDir, filter: filterBuild.document,
             summary: summaryFilter ?? undefined, itemsLimit: BOARD_ITEMS_PER_STAGE,
           }
           const boardQueryKey = [
-            workspaceId, debouncedSearch, baseView, ownerFilterIds.join(","), stageFilterIds.join(","),
+            workspaceId, debouncedSearch, baseView,
+            ownerFilterIds.join(","), ownerUnassigned ? "1" : "0",
+            stageFilterIds.join(","), stageUnassigned ? "1" : "0",
             sortBy, sortDir, summaryFilter ?? "", JSON.stringify(filterBuild.document),
           ].join("|")
           // A quiet refresh of the same query keeps each column's loaded pages; any query change starts at page 1.
@@ -654,7 +753,9 @@ export default function CompaniesPage() {
           search: debouncedSearch,
           baseView,
           ownerIds: ownerFilterIds,
+          ownerUnassigned,
           lifecycleStages: stageFilterIds,
+          stageUnassigned,
           page: isBoard ? 1 : page,
           limit: requestLimit,
           sortBy,
@@ -690,8 +791,9 @@ export default function CompaniesPage() {
       }
     }
     fetchCompanies()
-  }, [workspaceId, debouncedSearch, baseView, ownerFilterIds, stageFilterIds, page, requestLimit,
-      sortBy, sortDir, refreshKey, isBoard, setPage, filterBuild.document, summaryFilter, savedViews.ready, tablePrefs.ready])
+  }, [workspaceId, debouncedSearch, baseView, ownerFilterIds, ownerUnassigned, stageFilterIds, stageUnassigned,
+      page, requestLimit, sortBy, sortDir, refreshKey, isBoard, setPage, filterBuild.document, summaryFilter,
+      savedViews.ready, tablePrefs.ready])
 
   // A committed change by anyone re-reads the same authorized query: the notice only says the list
   // is stale, so rows, counts and Summary all come from HTTP. A (re)subscription or a revoke also
@@ -740,11 +842,14 @@ export default function CompaniesPage() {
       const name = nameOf(owner)
       counts.set(name, (counts.get(name) ?? 0) + 1)
     }
-    return owners.map(owner => {
-      const name = nameOf(owner)
-      return { value: owner.id, label: (counts.get(name) ?? 0) > 1 ? `${name} (${owner.id})` : name }
-    })
-  }, [owners])
+    return [
+      { value: UNASSIGNED_OWNER_VALUE, label: text("Unassigned") },
+      ...owners.map(owner => {
+        const name = nameOf(owner)
+        return { value: owner.id, label: (counts.get(name) ?? 0) > 1 ? `${name} (${owner.id})` : name }
+      }),
+    ]
+  }, [owners, text])
 
   // Every tab shows its own SQL total instead of repeating the active one. A custom view has no
   // saved query behind it yet (C5), so it carries no number instead of borrowing one.
@@ -805,19 +910,15 @@ export default function CompaniesPage() {
     if (activeTab === id) savedViews.select("all")
   }
 
-  const getFilterConfig = (id: string) => {
+  const getFilterConfigWithCategory = (id: string) => {
     for (const category of COMPANY_MORE_FILTERS) {
       const item = category.items.find(i => i.id === id);
-      if (item) return item;
+      if (item) return { item, category: category.category };
     }
     return null;
   }
 
-  /**
-   * Conditions that are active on screen but not part of the query document. Naming them beside the
-   * table is the honest alternative to letting the list and its counts ignore a visible filter.
-   */
-  const unappliedFilters = React.useMemo(() => {
+  const filterLabelsById = React.useMemo(() => {
     const labels: Record<string, string> = {
       lastActivity: filterFieldLabel(language, "lastActivityDate", "Last activity date"),
       lastActivityDate: filterFieldLabel(language, "lastActivityDate", "Last activity date"),
@@ -828,6 +929,19 @@ export default function CompaniesPage() {
     // an unmapped id keeps the name the inventory already prints.
     for (const category of COMPANY_MORE_FILTERS)
       for (const item of category.items) labels[item.id] = filterFieldLabel(language, item.id, item.name)
+    return labels
+  }, [language])
+
+  const invalidNumberFilterLabels = React.useMemo(
+    () => [...invalidNumberFilterIds].map(id => filterLabelsById[id] ?? id),
+    [invalidNumberFilterIds, filterLabelsById]
+  )
+
+  /**
+   * Conditions that are active on screen but not part of the query document. Naming them beside the
+   * table is the honest alternative to letting the list and its counts ignore a visible filter.
+   */
+  const unappliedFilters = React.useMemo(() => {
     const sent = new Set(filterBuild.applied)
     const active = new Set<string>()
     const advanced = new Set<string>()
@@ -836,7 +950,7 @@ export default function CompaniesPage() {
     for (const [key, values] of Object.entries(filters.properties))
       if (values?.length) active.add(key)
     for (const [key, bounds] of Object.entries(filters.numbers))
-      if (bounds && (bounds.min || bounds.max)) active.add(key)
+      if (bounds && (bounds.min || bounds.max) && !invalidNumberFilterIds.has(key)) active.add(key)
     for (const filter of filters.advancedFilters) {
       active.add(filter.property)
       advanced.add(filter.property)
@@ -846,8 +960,23 @@ export default function CompaniesPage() {
     // translation, so it is still reported instead of being silently dropped.
     return [...active]
       .filter(id => !sent.has(id) && (advanced.has(id) || !APPLIED_PROPERTIES.has(id)))
-      .map(id => labels[id] ?? id)
-  }, [filters, filterBuild, language])
+      .map(id => filterLabelsById[id] ?? id)
+  }, [filters, filterBuild, filterLabelsById, invalidNumberFilterIds])
+
+  const customDateOptions = (id: string) => {
+    if (filters.dateRanges[id] !== "custom") return undefined
+    const custom = filters.customDateRanges?.[id]
+    const from = custom?.from?.trim()
+    const to = custom?.to?.trim()
+    const label = from && to
+      ? text("From {from} to {to}", { from, to })
+      : from
+        ? text("From {date}", { date: from })
+        : to
+          ? text("Until {date}", { date: to })
+          : undefined
+    return label ? [{ value: "custom", label }] : undefined
+  }
 
   const activeFilters: GenericActiveFilter[] = pinnedFilterIds.map(id => {
     if (id === "owner" || id === "company-owner") {
@@ -861,67 +990,132 @@ export default function CompaniesPage() {
       }
     }
     if (id === "createDate" || id === "create-date") {
-      return { id: "createDate", label: filterFieldLabel(language, "createDate", "Create date"), type: "date", value: filters.dateRanges["createDate"] || "all", onChange: (val: string) => updateDateRange("createDate", val as DateRangeFilter) }
+      return {
+        id: "createDate",
+        label: filterFieldLabel(language, "createDate", "Create date"),
+        type: "date",
+        options: customDateOptions("createDate"),
+        value: filters.dateRanges["createDate"] || "all",
+        onChange: (val: string) => updateDateRange("createDate", normalizeQuickDateRange(val)),
+      }
     }
     if (id === "lastActivityDate" || id === "last-activity-date") {
-      return { id: "lastActivityDate", label: filterFieldLabel(language, "lastActivityDate", "Last activity date"), type: "date", value: filters.dateRanges["lastActivityDate"] || "all", onChange: (val: string) => updateDateRange("lastActivityDate", val as DateRangeFilter) }
+      const capability = companyFilterCapability("lastActivityDate", filterCatalog, "Company activity")
+      return {
+        id: "lastActivityDate",
+        label: filterFieldLabel(language, "lastActivityDate", "Last activity date"),
+        type: "date",
+        value: filters.dateRanges["lastActivityDate"] || "all",
+        onChange: (val: string) => updateDateRange("lastActivityDate", normalizeQuickDateRange(val)),
+        disabled: capability.available === false,
+        reason: capability.reason && capability.reasonKey
+          ? filterUnavailableReason(language, capability.reasonKey, capability.reason)
+          : capability.reason ?? undefined,
+      }
     }
     if (id === "lifecycle_stage" || id === "lifecycle-stage") {
       return {
         id: "lifecycle_stage",
         label: filterFieldLabel(language, "lifecycle_stage", "Lifecycle stage"),
         type: "simple-property",
-        options: lifecycleStages.map(s => ({
-          value: s.id,
-          label: s.name,
-          color: s.color,
-        })),
+        options: [
+          { value: NO_STAGE_VALUE, label: text("No stage") },
+          ...lifecycleStages.map(s => ({
+            value: s.id,
+            label: s.name,
+            color: s.color,
+          })),
+        ],
         value: filters.properties["lifecycle_stage"] || [],
         onChange: (val: string[]) => setProperty("lifecycle_stage", val),
       }
     }
 
-    const config = getFilterConfig(id);
-    if (!config) return null;
+    const entry = getFilterConfigWithCategory(id);
+    if (!entry) return null;
+    const { item: config, category } = entry;
+    const capability = companyFilterCapability(id, filterCatalog, category);
+    const unavailableReason = capability.reason && capability.reasonKey
+      ? filterUnavailableReason(language, capability.reasonKey, capability.reason)
+      : capability.reason ?? undefined;
     
     let type: GenericActiveFilter["type"] = "generic";
-    if (config.type === "text" || config.type === "link") type = "text";
+    if (config.type === "text") type = "text";
     else if (config.type === "date") type = "date";
     else if (config.type === "number") type = "number";
     else if (config.type === "check" || config.type === "property") type = "simple-property";
+
+    const numberBounds = type === "number" ? filters.numbers[id] : undefined
+    const minResult = numberBounds?.min?.trim()
+      ? parseLocaleNumber(numberBounds.min, { allowNegative: false })
+      : null
+    const maxResult = numberBounds?.max?.trim()
+      ? parseLocaleNumber(numberBounds.max, { allowNegative: false })
+      : null
+    const parsedMin = minResult?.ok ? minResult.value : undefined
+    const parsedMax = maxResult?.ok ? maxResult.value : undefined
+    const numberValue =
+      parsedMin !== undefined || parsedMax !== undefined
+        ? { min: parsedMin, max: parsedMax }
+        : undefined
     
     return {
       id,
       label: filterFieldLabel(language, id, config.name),
       type,
-      options: (config as { options?: string[] }).options || (config.type === "check"
-        ? [{ value: "Yes", label: text("Yes") }, { value: "No", label: text("No") }]
-        : []),
+      disabled: capability.available === false,
+      reason: unavailableReason,
+      options: type === "date"
+        ? customDateOptions(id)
+        : (config as { options?: string[] }).options || (config.type === "check"
+          ? [{ value: "Yes", label: text("Yes") }, { value: "No", label: text("No") }]
+          : []),
       value: type === "date" ? filters.dateRanges[id] || "all" 
-           : type === "number" ? (filters.properties[id] ? JSON.parse(filters.properties[id][0] || "null") : null)
+           : type === "number" ? numberValue
            : type === "text" ? (filters.properties[id]?.[0] || "")
            : filters.properties[id] || [],
-      onChange: (val: string | string[]) => {
-          if (type === "date") updateDateRange(id, val as DateRangeFilter);
-          else if (type === "number") setProperty(id, [JSON.stringify(val)]);
+      onChange: (val: string | string[] | { min?: number | string; max?: number | string } | undefined) => {
+          if (type === "date") updateDateRange(id, normalizeQuickDateRange((val as string) ?? ""));
+          else if (type === "number") {
+            const next = val as { min?: number | string; max?: number | string } | undefined
+            const nextMin =
+              typeof next?.min === "string"
+                ? next.min
+                : next?.min !== undefined && Number.isFinite(next.min)
+                  ? String(next.min)
+                  : ""
+            const nextMax =
+              typeof next?.max === "string"
+                ? next.max
+                : next?.max !== undefined && Number.isFinite(next.max)
+                  ? String(next.max)
+                  : ""
+            updateNumber(id, "min", nextMin)
+            updateNumber(id, "max", nextMax)
+          }
           else if (type === "text") setProperty(id, val ? [val as string] : []);
-          else toggleProperty(id, Array.isArray(val) ? val[0] || '' : val);
+          else setProperty(id, Array.isArray(val) ? val : val ? [val as string] : []);
       }
     }
   }).filter(Boolean) as GenericActiveFilter[];
 
-  // The sidebar offers only filters the server can answer for; the rest of the inventory is listed
-  // with its reason instead of rendered as a control that changes nothing.
-  const { sidebarConfig, unavailableFilters } = React.useMemo(() => {
+  // The sidebar and More menu share one capability map against the server catalog: only fields
+  // the server can answer for are actionable, and every other item shows its server reason.
+  const { sidebarConfig, unavailableFilters, moreFilterGroups } = React.useMemo(() => {
     const available: SidebarFilterConfig[] = []
     const unavailable: SidebarFilterCategory[] = []
+    const moreGroups: MoreFilterCategory[] = []
     // Stage options must be ids: the stored value is a stage id, while the static inventory only
     // carries names. A lookup that answers with nothing is reported; one still in flight is not,
     // because claiming the data is missing before it arrives would be a false failure.
-    const stageOptions = lifecycleStages.map(stage => ({ value: stage.id, label: stage.name }))
+    const stageOptions = [
+      { value: NO_STAGE_VALUE, label: text("No stage") },
+      ...lifecycleStages.map(stage => ({ value: stage.id, label: stage.name })),
+    ]
     const stageReason = lifecycleError ?? text("This workspace has no lifecycle stages yet.")
     for (const category of COMPANY_MORE_FILTERS) {
       const missing: SidebarFilterConfig[] = []
+      const moreItems: MoreFilterCategory["items"] = []
       for (const item of category.items) {
         const stageList = item.id === "lifecycle-stage"
         // One state key for the stage: the quick filter reads `lifecycle_stage`, so the sidebar row
@@ -929,31 +1123,42 @@ export default function CompaniesPage() {
         // and the server would AND them into an empty list.
         const filterId = stageList ? "lifecycle_stage" : item.id
         const capability = companyFilterCapability(filterId, filterCatalog, category.category)
-        const stagesMissing = stageList && !lifecycleLoading && stageOptions.length === 0
+        const stagesMissing = stageList && !lifecycleLoading && lifecycleStages.length === 0
+        const itemAvailable = stagesMissing
+          ? false
+          : stageList && lifecycleLoading ? undefined : capability.available ?? undefined
+        // The catalog sends its reason twice: a sentence to print in English, and the group key it
+        // was written for. Only the key is translated, so Arabic never depends on matching text.
+        const itemReason = stagesMissing
+          ? stageReason
+          : capability.reason && capability.reasonKey
+            ? filterUnavailableReason(language, capability.reasonKey, capability.reason)
+            : capability.reason ?? null
+        const label = filterFieldLabel(language, filterId, item.name)
         const config: SidebarFilterConfig = {
           id: filterId,
-          label: filterFieldLabel(language, filterId, item.name),
+          label,
           type: (item.type === 'check' || item.type === 'property') ? 'property' as const
-               : (item.type === 'text' || item.type === 'link') ? 'text' as const
+               : item.type === 'text' ? 'text' as const
                : item.type as 'text' | 'property' | 'number' | 'date',
           options: stageList ? stageOptions
             : (item as { options?: string[] }).options
               || (item.type === 'check' ? [{ value: 'Yes', label: text('Yes') }, { value: 'No', label: text('No') }] : []),
-          available: stagesMissing
-            ? false
-            : stageList && lifecycleLoading ? undefined : capability.available ?? undefined,
-          // The catalog sends its reason twice: a sentence to print in English, and the group key it
-          // was written for. Only the key is translated, so Arabic never depends on matching text.
-          reason: stagesMissing
-            ? stageReason
-            : capability.reason && capability.reasonKey
-              ? filterUnavailableReason(language, capability.reasonKey, capability.reason)
-              : null,
+          available: itemAvailable,
+          reason: itemReason,
         }
         if (config.available === false) missing.push(config)
         else available.push(config)
+        moreItems.push({
+          id: filterId,
+          name: label,
+          type: item.type,
+          available: itemAvailable,
+          reason: itemReason,
+        })
       }
       if (missing.length > 0) unavailable.push({ category: filterGroupLabel(language, category.category), items: missing })
+      if (moreItems.length > 0) moreGroups.push({ category: filterGroupLabel(language, category.category), items: moreItems })
     }
 
     // The three quick filters are pinned ahead of the inventory. Owner travels as a dedicated list
@@ -972,8 +1177,20 @@ export default function CompaniesPage() {
       // `create-date` is the inventory's duplicate of the pinned row; one control per field.
       sidebarConfig: [...pinned, ...available.filter(item => !["company-name", "create-date"].includes(item.id))],
       unavailableFilters: unavailable,
+      moreFilterGroups: moreGroups,
     }
   }, [ownerOptions, filterCatalog, lifecycleStages, lifecycleError, lifecycleLoading, language, text])
+
+  const handleAddPinnedFilter = React.useCallback((id: string) => {
+    const normalizedId = id === "lifecycle-stage" ? "lifecycle_stage" : id
+    const lookupId = normalizedId === "lifecycle_stage" ? "lifecycle-stage" : normalizedId
+    const entry = getFilterConfigWithCategory(lookupId)
+    if (entry) {
+      const capability = companyFilterCapability(normalizedId, filterCatalog, entry.category)
+      if (capability.available === false) return
+    }
+    addPinnedFilter(normalizedId)
+  }, [addPinnedFilter, filterCatalog])
 
   const handleToggleProperty = React.useCallback((propId: string, value: string) => {
     toggleProperty(propId === "company-owner" ? "owner" : propId, value);
@@ -990,14 +1207,58 @@ export default function CompaniesPage() {
 
     try {
       const standardFields = ['name', 'industry', 'size', 'phone', 'lifecycle_stage']
-      
+      const propDef = properties.find(p => p.name === columnId || p.id === columnId)
+      const propType = propDef?.field_type
+
+      let normalizedValue: string | number | boolean | null = value
+      if (
+        typeof normalizedValue === "string" &&
+        (columnId === "phone" || propType === "phone_number" || propType === "tel")
+      ) {
+        normalizedValue = normalizePhoneDigits(normalizedValue)
+      } else if (
+        typeof normalizedValue === "string" &&
+        (columnId === "employee_count" ||
+          columnId === "annual_revenue" ||
+          propType === "number" ||
+          propType === "currency" ||
+          propType === "percent" ||
+          propType === "score")
+      ) {
+        const trimmed = normalizedValue.trim()
+        if (!trimmed) {
+          normalizedValue = null
+        } else {
+          const parsed = parseLocaleNumber(trimmed, { allowNegative: true })
+          if (!parsed.ok) {
+            const message = text("Enter a valid number")
+            toast.error(message)
+            throw new RefusedWrite(message)
+          }
+          if (
+            (columnId === "employee_count" || columnId === "annual_revenue" || propType === "currency") &&
+            parsed.value < 0
+          ) {
+            const message = text("Enter a non-negative number")
+            toast.error(message)
+            throw new RefusedWrite(message)
+          }
+          if (propType === "percent" && (parsed.value < 0 || parsed.value > 100)) {
+            const message = text("Enter a value between 0 and 100")
+            toast.error(message)
+            throw new RefusedWrite(message)
+          }
+          normalizedValue = parsed.value
+        }
+      }
+
       const updates: Partial<Company> = {}
       if (standardFields.includes(columnId)) {
-        (updates as Record<string, unknown>)[columnId] = value
+        (updates as Record<string, unknown>)[columnId] = normalizedValue
       } else {
         updates.custom_fields = {
           ...(company.custom_fields as Record<string, unknown> || {}),
-          [columnId]: value
+          [columnId]: normalizedValue
         }
       }
 
@@ -1200,27 +1461,119 @@ export default function CompaniesPage() {
     }
   }
 
+  const remainingIdsAfterBulk = React.useCallback(
+    (items: Company[], bulkResult: CompanyBulkResult | null) => {
+      const succeededIds = new Set(
+        (bulkResult?.results ?? []).filter(r => r.ok).map(r => r.id)
+      )
+      return items.filter(item => !succeededIds.has(item.id)).map(item => item.id)
+    },
+    []
+  )
+
+  const formatBulkFailureReasons = React.useCallback(
+    (results: CompanyBulkItemResult[] | undefined) => {
+      let conflicts = 0
+      let noPermission = 0
+      let validation = 0
+      let notFound = 0
+      for (const item of results ?? []) {
+        if (item.ok) continue
+        switch (item.code) {
+          case "version_conflict":
+          case "version_required":
+          case "authorization_changed":
+          case "record_in_use":
+          case "settings_changed":
+            conflicts++
+            break
+          case "permission_denied":
+          case "forbidden":
+          case "forbidden_scope":
+            noPermission++
+            break
+          case "invalid_record":
+          case "invalid_owner":
+          case "value_not_unique":
+            validation++
+            break
+          case "company_not_found":
+          case "not_found":
+            notFound++
+            break
+          default:
+            validation++
+            break
+        }
+      }
+      const parts: string[] = []
+      if (conflicts > 0) {
+        parts.push(
+          text(conflicts > 1 ? "{count} conflicts" : "{count} conflict", { count: number(conflicts) })
+        )
+      }
+      if (noPermission > 0) {
+        parts.push(text("{count} no permission", { count: number(noPermission) }))
+      }
+      if (validation > 0) {
+        parts.push(text("{count} validation", { count: number(validation) }))
+      }
+      if (notFound > 0) {
+        parts.push(text("{count} not found", { count: number(notFound) }))
+      }
+      return parts.join(language === "ar" ? "، " : ", ")
+    },
+    [language, number, text]
+  )
+
   const handleBulkDelete = async () => {
     if (!workspaceId) return
+    const items = selectedItems
     try {
-      const results = await Promise.all(selectedItems.map(c => companiesService.delete(c.id, workspaceId)))
-      // A failed request comes back as `{ error }`; it never rejects, so counting rejections
-      // alone would report every refused deletion as a success.
-      const failed = results.filter(result => result.error).length
-      if (failed > 0) {
-        toast.error(text(failed > 1 ? "Failed to delete {count} companies" : "Failed to delete {count} company", {
-          count: number(failed),
-        }))
+      const { data: result, error } = await companiesService.bulk("delete", items, workspaceId)
+      if (error || !result) {
+        toast.error(serviceErrorText(language, error) ?? text("Failed to delete companies"))
+        return
       }
-      const succeeded = results.length - failed
-      if (succeeded > 0) toast.success(text(succeeded > 1 ? "Deleted {count} companies" : "Deleted {count} company", {
-        count: number(succeeded),
-      }))
-      clearSelection()
+      const succeeded = result.succeeded
+      const failed = result.failed
+      if (failed > 0) {
+        retainSelection(remainingIdsAfterBulk(items, result))
+        const reasons = formatBulkFailureReasons(result.results)
+        if (succeeded > 0) {
+          toast.error(
+            text("Deleted {succeeded}, failed {failed} ({reasons})", {
+              succeeded: number(succeeded),
+              failed: number(failed),
+              reasons,
+            })
+          )
+        } else {
+          toast.error(
+            reasons
+              ? text(
+                  failed > 1 ? "Failed to delete {count} companies ({reasons})" : "Failed to delete {count} company ({reasons})",
+                  { count: number(failed), reasons }
+                )
+              : text(failed > 1 ? "Failed to delete {count} companies" : "Failed to delete {count} company", {
+                  count: number(failed),
+                })
+          )
+        }
+      } else {
+        clearSelection()
+        if (succeeded > 0) {
+          toast.success(
+            text(succeeded > 1 ? "Deleted {count} companies" : "Deleted {count} company", {
+              count: number(succeeded),
+            })
+          )
+        }
+      }
       setRefreshKey(k => k + 1)
     } catch (err) {
       console.error("[companies] Bulk delete failed:", err)
-      toast.error(text("Failed to delete companies"))
+      toast.error(serviceErrorText(language, fromThrown(err)) ?? text("Failed to delete companies"))
     }
   }
 
@@ -1235,7 +1588,13 @@ export default function CompaniesPage() {
       id: "owner_id",
       label: text("Company Owner"),
       type: "select",
-      options: owners.map(o => ({ value: o.clerk_user_id || o.id, label: `${o.first_name} ${o.last_name}`.trim() })),
+      options: [
+        { value: UNASSIGNED_OWNER_VALUE, label: text("Unassigned") },
+        ...owners.map(o => ({
+          value: o.id,
+          label: `${o.first_name ?? ""} ${o.last_name ?? ""}`.trim() || o.id,
+        })),
+      ],
     },
   ], [lifecycleStages, owners, text])
 
@@ -1254,7 +1613,9 @@ export default function CompaniesPage() {
       // The file is built on the server from the list's own query, so it holds every matching
       // row the reader may see, not only the page on screen.
       const { data: file, error } = await companiesService.export({
-        search: debouncedSearch, baseView, ownerIds: ownerFilterIds, lifecycleStages: stageFilterIds,
+        search: debouncedSearch, baseView,
+        ownerIds: ownerFilterIds, ownerUnassigned,
+        lifecycleStages: stageFilterIds, stageUnassigned,
         sortBy, sortDir, filter: filterBuild.document, summary: summaryFilter ?? undefined,
       }, {
         scope, format, columns: columnIds, ids: scope === "selected" ? selectedItems.map(c => c.id) : undefined,
@@ -1281,57 +1642,127 @@ export default function CompaniesPage() {
     }
   }
 
-  const handleBulkEditUpdate = async (updates: Record<string, any>) => {
-    if (!workspaceId) return { success: 0, failed: selectedItems.length }
+  const handleBulkEditUpdate = async (updates: Record<string, unknown>) => {
+    if (!workspaceId) return { success: 0, failed: 0 }
+    const items = selectedItems
     try {
-      const results = await Promise.all(
-        selectedItems.map(c => companiesService.update(c.id, updates as any, workspaceId))
-      )
-      // Same rule as delete: the service returns `{ error }` instead of rejecting.
-      const failed = results.filter(result => result.error).length
-      const succeeded = results.length - failed
+      const fields: Record<string, unknown> = { ...updates }
+      if (fields.owner_id === UNASSIGNED_OWNER_VALUE) {
+        fields.owner_id = null
+      }
+      if (typeof fields.phone === "string") {
+        fields.phone = normalizePhoneDigits(fields.phone)
+      }
+      const { data: result, error } = await companiesService.bulk("update", items, workspaceId, { fields })
+      if (error || !result) {
+        toast.error(serviceErrorText(language, error) ?? text("Failed to update companies"))
+        return { success: 0, failed: 0 }
+      }
+      const succeeded = result.succeeded
+      const failed = result.failed
       if (failed > 0) {
-        toast.error(text(failed > 1 ? "Failed to update {count} companies" : "Failed to update {count} company", {
-          count: number(failed),
-        }))
+        retainSelection(remainingIdsAfterBulk(items, result))
+        const reasons = formatBulkFailureReasons(result.results)
+        if (succeeded > 0) {
+          toast.error(
+            text("Updated {succeeded}, failed {failed} ({reasons})", {
+              succeeded: number(succeeded),
+              failed: number(failed),
+              reasons,
+            })
+          )
+        } else {
+          toast.error(
+            reasons
+              ? text(
+                  failed > 1 ? "Failed to update {count} companies ({reasons})" : "Failed to update {count} company ({reasons})",
+                  { count: number(failed), reasons }
+                )
+              : text(failed > 1 ? "Failed to update {count} companies" : "Failed to update {count} company", {
+                  count: number(failed),
+                })
+          )
+        }
+      } else {
+        clearSelection()
+        if (succeeded > 0) {
+          toast.success(
+            text(succeeded > 1 ? "Updated {count} companies" : "Updated {count} company", {
+              count: number(succeeded),
+            })
+          )
+        }
       }
-      if (succeeded > 0) {
-        toast.success(text(succeeded > 1 ? "Updated {count} companies" : "Updated {count} company", {
-          count: number(succeeded),
-        }))
-      }
-      return { success: succeeded, failed }
+      setRefreshKey(k => k + 1)
+      // Return zeroed counts so BulkEditSheet does not emit a duplicate generic toast.
+      return { success: 0, failed: 0 }
     } catch (err) {
-      toast.error(text("Failed to update companies"))
-      console.error('[handleBulkEditUpdate]', err)
-      return { success: 0, failed: selectedItems.length }
+      toast.error(serviceErrorText(language, fromThrown(err)) ?? text("Failed to update companies"))
+      console.error("[handleBulkEditUpdate]", err)
+      return { success: 0, failed: 0 }
     }
   }
 
   const handleBulkAssign = async (ownerId: string, ownerName: string) => {
     if (!workspaceId) return
+    const items = selectedItems
+    const normalizedOwnerId = ownerId && ownerId !== UNASSIGNED_OWNER_VALUE ? ownerId : null
     try {
-      const results = await Promise.all(
-        selectedItems.map(c => companiesService.update(c.id, { owner_id: ownerId } as any, workspaceId))
-      )
-      const failed = results.filter(result => result.error).length
+      const { data: result, error } = await companiesService.bulk("assign", items, workspaceId, {
+        ownerId: normalizedOwnerId,
+      })
+      if (error || !result) {
+        toast.error(serviceErrorText(language, error) ?? text("Failed to assign companies"))
+        return
+      }
+      const succeeded = result.succeeded
+      const failed = result.failed
       if (failed > 0) {
-        toast.error(text(failed > 1 ? "Failed to assign {count} companies" : "Failed to assign {count} company", {
-          count: number(failed),
-        }))
+        retainSelection(remainingIdsAfterBulk(items, result))
+        const reasons = formatBulkFailureReasons(result.results)
+        if (succeeded > 0) {
+          toast.error(
+            text("Assigned {succeeded}, failed {failed} ({reasons})", {
+              succeeded: number(succeeded),
+              failed: number(failed),
+              reasons,
+            })
+          )
+        } else {
+          toast.error(
+            reasons
+              ? text(
+                  failed > 1 ? "Failed to assign {count} companies ({reasons})" : "Failed to assign {count} company ({reasons})",
+                  { count: number(failed), reasons }
+                )
+              : text(failed > 1 ? "Failed to assign {count} companies" : "Failed to assign {count} company", {
+                  count: number(failed),
+                })
+          )
+        }
+      } else {
+        clearSelection()
+        if (succeeded > 0) {
+          if (normalizedOwnerId) {
+            toast.success(
+              text(succeeded > 1 ? "Assigned {count} companies to {name}" : "Assigned {count} company to {name}", {
+                count: number(succeeded),
+                name: ownerName,
+              })
+            )
+          } else {
+            toast.success(
+              text(succeeded > 1 ? "Unassigned {count} companies" : "Unassigned {count} company", {
+                count: number(succeeded),
+              })
+            )
+          }
+        }
       }
-      const succeeded = results.length - failed
-      if (succeeded > 0) {
-        toast.success(text(succeeded > 1 ? "Assigned {count} companies to {name}" : "Assigned {count} company to {name}", {
-          count: number(succeeded), name: ownerName,
-        }))
-      }
-      clearSelection()
       setRefreshKey(k => k + 1)
     } catch (err) {
-      toast.error(text("Failed to assign companies"))
-      console.error('[handleBulkAssign]', err)
-      clearSelection()
+      toast.error(serviceErrorText(language, fromThrown(err)) ?? text("Failed to assign companies"))
+      console.error("[handleBulkAssign]", err)
     }
   }
 
@@ -1343,7 +1774,7 @@ export default function CompaniesPage() {
       && activeFilterCount === 0 && activeTab === "all")
 
 
-  const canSaveView = !savedViews.busy && unappliedFilters.length === 0
+  const canSaveView = !savedViews.busy && unappliedFilters.length === 0 && invalidNumberFilterLabels.length === 0
 
   return (
     <CrmPageLayout lang={language} dir={dir} className="h-full pb-0">
@@ -1487,9 +1918,11 @@ export default function CompaniesPage() {
         activeFilterCount={activeFilterCount}
         onAdvancedFilterClick={() => setSidebarOpen(true)}
         pinnedFilterIds={pinnedFilterIds}
-        onAddPinnedFilter={addPinnedFilter}
+        onAddPinnedFilter={handleAddPinnedFilter}
         onRemovePinnedFilter={removePinnedFilter}
-        moreFilters={COMPANY_MORE_FILTERS}
+        moreFilters={moreFilterGroups}
+        enableMoreFilters
+        capabilityAwareMoreMenu
         viewMode={viewMode}
         onViewModeChange={setViewMode}
         onEditColumnsClick={() => setColumnEditorOpen(true)}
@@ -1499,6 +1932,20 @@ export default function CompaniesPage() {
         language={language}
         dir={dir}
       />
+
+      {invalidNumberFilterLabels.length > 0 && (
+        <div
+          role="alert"
+          className="flex items-center gap-2 px-4 py-1.5 text-[11px] font-medium text-destructive bg-destructive/10 border-b border-destructive/20"
+        >
+          <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+          <span>
+            {text("Invalid number filter for {filters}. Enter a valid non-negative number.", {
+              filters: invalidNumberFilterLabels.join(", "),
+            })}
+          </span>
+        </div>
+      )}
 
       {unappliedFilters.length > 0 && (
         // The server only receives conditions with a catalog field, so these are named here instead.
@@ -1667,6 +2114,7 @@ export default function CompaniesPage() {
         onUpdateNumber={updateNumber}
         onUpdateText={(id, value) => setProperty(id, value ? [value] : [])}
         onUpdateDate={updateDateRange}
+        onUpdateCustomDateRange={updateCustomDateRange}
         onClearAll={clearAll}
         onAddAdvancedFilter={addAdvancedFilter}
         onRemoveAdvancedFilter={removeAdvancedFilter}
@@ -1692,6 +2140,8 @@ export default function CompaniesPage() {
         open={isCreateSheetOpen} 
         onOpenChange={setIsCreateSheetOpen} 
         onCompanyCreated={loadCompanies}
+        language={language}
+        dir={dir}
       />}
 
       {count > 0 && (
@@ -1705,7 +2155,7 @@ export default function CompaniesPage() {
             onEdit={() => setBulkEditOpen(true)}
             onCreateTask={() => setCreateTaskOpen(true)}
             onClear={clearSelection}
-            members={owners.map(o => ({ id: o.clerk_user_id || o.id, name: `${o.first_name} ${o.last_name}`.trim() }))}
+            members={owners.map(o => ({ id: o.id, name: `${o.first_name ?? ""} ${o.last_name ?? ""}`.trim() || o.id }))}
             language={language}
             dir={dir}
           />
@@ -1715,7 +2165,7 @@ export default function CompaniesPage() {
       {bulkEditOpen && <BulkEditSheet
         open={bulkEditOpen}
         onClose={() => setBulkEditOpen(false)}
-        onSaved={() => { clearSelection(); setRefreshKey(k => k + 1) }}
+        onSaved={() => {}}
         entityName="company"
         count={count}
         fields={bulkEditFields}
@@ -1728,10 +2178,24 @@ export default function CompaniesPage() {
         <TaskEditorSheet
           open={createTaskOpen}
           onClose={() => setCreateTaskOpen(false)}
-          onSaved={() => { clearSelection(); setRefreshKey(k => k + 1) }}
+          onSaved={() => setRefreshKey(k => k + 1)}
+          onBulkSaved={({ succeededIds, failedIds }) => {
+            if (succeededIds.length > 0) {
+              if (failedIds.length > 0) {
+                const succeededSet = new Set(succeededIds)
+                retainSelection(selectedItems.filter(c => !succeededSet.has(c.id)).map(c => c.id))
+              } else {
+                clearSelection()
+              }
+              setRefreshKey(k => k + 1)
+            }
+          }}
           entityType="company"
           entityId={selectedItems[0]?.id || ""}
+          entityIds={selectedItems.map(c => c.id)}
           workspaceId={workspaceId}
+          language={language}
+          dir={dir}
         />
       )}
 

@@ -72,7 +72,7 @@ describe("contacts filter catalog localization", () => {
 
     const text = document.body.textContent ?? ''
     expect(text).toContain('غير متاح')
-    expect(text).toContain('المكالمات والاجتماعات والمهام والتسلسلات غير مخزنة بعد.')
+    expect(text).toContain('الاجتماعات والحجوزات والتسلسلات وتتبع البريد الإلكتروني غير مخزنة بعد.')
     expect(text).not.toContain('No Activities backend.')
   })
 

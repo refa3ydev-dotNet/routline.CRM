@@ -18,8 +18,10 @@ import { ConfiguredCompanyFields } from "@/components/crm/ConfiguredCompanyField
 import { CreateFormLayoutAlerts, CreateFormLayoutGate } from "@/components/crm/CreateFormLayoutBanner"
 import { buildLayoutCreatePayload } from "@/components/crm/form-layout-utils"
 import { displayDir, displayText, type CrmDisplayProps } from "@/lib/application-i18n"
+import { normalizePhoneDigits } from "@/lib/locale-number"
 import { serviceErrorText } from "@/lib/service-error"
 import type { Profile } from "@/lib/types/crm"
+import type { FormLayoutField } from "@/services/form-layouts"
 
 interface CreateCompanySheetProps extends CrmDisplayProps {
   open: boolean
@@ -92,7 +94,10 @@ export function CreateCompanySheet({
 
   const submitForm = async (createAnother: boolean) => {
     if (!workspaceId || layout.loading || layout.loadError) return
-    const ok = validateFields((field) => formatRequiredLayoutFieldError("company", field, language))
+    const ok = validateFields(
+      (field) => formatRequiredLayoutFieldError("company", field, language),
+      language
+    )
     if (!ok) return
 
     setSubmitMode(createAnother ? "another" : "create")
@@ -103,9 +108,25 @@ export function CreateCompanySheet({
           ? values.lifecycle_stage
           : null
 
+      const getSubmitValue = (field: FormLayoutField): unknown => {
+        const raw = values[field.id]
+        const fieldType = field.field_type || field.type
+        if (
+          typeof raw === "string" &&
+          (fieldType === "tel" ||
+            fieldType === "phone_number" ||
+            fieldType === "phone" ||
+            field.id === "phone" ||
+            field.payload_key === "phone")
+        ) {
+          return normalizePhoneDigits(raw)
+        }
+        return raw
+      }
+
       const payload = buildLayoutCreatePayload(
         layout.formFields,
-        (field) => values[field.id],
+        getSubmitValue,
         {
           workspace_id: workspaceId,
           lifecycle_stage: lifecycleVal,
@@ -148,6 +169,8 @@ export function CreateCompanySheet({
       <SheetContent
         side={resolvedDir === "rtl" ? "left" : "right"}
         dir={resolvedDir}
+        lang={language}
+        closeLabel={text("Close")}
         className="w-full sm:max-w-[480px] p-0 flex flex-col gap-0 border-border shadow-2xl"
       >
         <SheetHeader className="px-6 py-4 border-b border-border bg-primary text-primary-foreground flex-row items-center justify-between space-y-0">
@@ -198,6 +221,7 @@ export function CreateCompanySheet({
                 language={language}
                 dir={resolvedDir}
                 nameInputRef={nameRef}
+                localeNumberInputs
               />
             </CreateFormLayoutGate>
           </div>

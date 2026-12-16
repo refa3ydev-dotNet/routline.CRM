@@ -14,7 +14,7 @@ import {
   SheetDescription,
   VisuallyHidden,
 } from "@/components/ui/sheet"
-import type { GenericCrmFilters, AdvancedFilter, DateRangeFilter } from "@/hooks/use-crm-filters"
+import type { GenericCrmFilters, AdvancedFilter, DateRangeFilter, CustomDateRange } from "@/hooks/use-crm-filters"
 import { displayText, type CrmDisplayProps } from "@/lib/application-i18n"
 import { filterOperatorLabel, dateRangeLabel } from "@/lib/crm-filter-labels"
 
@@ -45,6 +45,8 @@ interface CrmFilterSidebarProps extends CrmDisplayProps {
   /** Text and quick-date editors; when absent (other modules) those rows stay hidden as before. */
   onUpdateText?: (propertyId: string, value: string) => void
   onUpdateDate?: (propertyId: string, value: DateRangeFilter) => void
+  /** Opt-in custom calendar date range editor (from/to); absent keeps presets-only behavior. */
+  onUpdateCustomDateRange?: (propertyId: string, bound: "from" | "to", value: string) => void
   onClearAll: () => void
   onAddAdvancedFilter: (filter: Omit<AdvancedFilter, "id">) => void
   onRemoveAdvancedFilter: (id: string) => void
@@ -54,8 +56,8 @@ interface CrmFilterSidebarProps extends CrmDisplayProps {
 }
 
 /**
- * Quick ranges the list endpoint resolves on the server. A custom range needs explicit bounds,
- * which the filter state does not carry yet, so it is not offered as a broken option.
+ * Quick ranges the list endpoint resolves on the server. Custom range is added only when the caller
+ * opts in via `onUpdateCustomDateRange`, keeping every other module's preset list unchanged.
  */
 const DATE_OPTIONS = [
   { value: "all", label: "All time" },
@@ -65,6 +67,22 @@ const DATE_OPTIONS = [
   { value: "last_30", label: "Last 30 days" },
   { value: "last_90", label: "Last 90 days" },
 ]
+
+function formatDateChipValue(
+  range: DateRangeFilter,
+  custom: CustomDateRange | undefined,
+  language: string | undefined,
+  text: DisplayText
+): string {
+  if (range === "custom") {
+    const from = custom?.from?.trim()
+    const to = custom?.to?.trim()
+    if (from && to) return text("From {from} to {to}", { from, to })
+    if (from) return text("From {date}", { date: from })
+    if (to) return text("Until {date}", { date: to })
+  }
+  return dateRangeLabel(language ?? "en", range)
+}
 
 /**
  * A text or check filter stores the option's own text, while an id-backed option list (lifecycle
@@ -86,6 +104,7 @@ const FilterItemRow = ({
   onUpdateNumber,
   onUpdateText,
   onUpdateDate,
+  onUpdateCustomDateRange,
   text
 }: {
   conf: SidebarFilterConfig,
@@ -94,6 +113,7 @@ const FilterItemRow = ({
   onUpdateNumber: (id: string, bound: "min" | "max", val: string) => void,
   onUpdateText?: (id: string, val: string) => void,
   onUpdateDate?: (id: string, val: DateRangeFilter) => void,
+  onUpdateCustomDateRange?: (id: string, bound: "from" | "to", val: string) => void,
   text: DisplayText
 }) => {
   // A filter with no data source stays visible as its own section, but it must not look operable:
@@ -121,18 +141,61 @@ const FilterItemRow = ({
     )
   }
   if (conf.type === "date" && onUpdateDate) {
+    const selectedRange = filters.dateRanges[conf.id] ?? "all"
+    const customRange = filters.customDateRanges?.[conf.id]
+    const fromVal = customRange?.from ?? ""
+    const toVal = customRange?.to ?? ""
+    const inverted = Boolean(fromVal && toVal && fromVal > toVal)
+    const options = onUpdateCustomDateRange
+      ? [...DATE_OPTIONS, { value: "custom", label: "Custom range" }]
+      : DATE_OPTIONS
     return (
       <FilterSection key={conf.id} title={conf.label} defaultOpen={false}>
-        <select
-          aria-label={conf.label}
-          value={filters.dateRanges[conf.id] ?? "all"}
-          onChange={(event) => onUpdateDate(conf.id, event.target.value as DateRangeFilter)}
-          className="h-8 w-full rounded-md border border-border bg-background px-2 text-[13px] text-foreground"
-        >
-          {DATE_OPTIONS.map(option => (
-            <option key={option.value} value={option.value}>{text(option.label)}</option>
-          ))}
-        </select>
+        <div className="flex flex-col gap-2">
+          <select
+            aria-label={conf.label}
+            value={selectedRange}
+            onChange={(event) => onUpdateDate(conf.id, event.target.value as DateRangeFilter)}
+            className="h-8 w-full rounded-md border border-border bg-background px-2 text-[13px] text-foreground"
+          >
+            {options.map(option => (
+              <option key={option.value} value={option.value}>{text(option.label)}</option>
+            ))}
+          </select>
+          {onUpdateCustomDateRange && selectedRange === "custom" && (
+            <div className="flex flex-col gap-2 pt-1">
+              <div className="grid grid-cols-2 gap-2">
+                <label className="flex flex-col gap-1">
+                  <span className="text-[11px] font-bold text-muted-foreground uppercase tracking-wider">{text("From")}</span>
+                  <Input
+                    type="date"
+                    aria-label={text("{label} from", { label: conf.label })}
+                    value={fromVal}
+                    max={toVal || undefined}
+                    onChange={(event) => onUpdateCustomDateRange(conf.id, "from", event.target.value)}
+                    className="h-8 text-[12px] border-border focus-visible:ring-0 focus-visible:border-primary"
+                  />
+                </label>
+                <label className="flex flex-col gap-1">
+                  <span className="text-[11px] font-bold text-muted-foreground uppercase tracking-wider">{text("To")}</span>
+                  <Input
+                    type="date"
+                    aria-label={text("{label} to", { label: conf.label })}
+                    value={toVal}
+                    min={fromVal || undefined}
+                    onChange={(event) => onUpdateCustomDateRange(conf.id, "to", event.target.value)}
+                    className="h-8 text-[12px] border-border focus-visible:ring-0 focus-visible:border-primary"
+                  />
+                </label>
+              </div>
+              {inverted && (
+                <p role="alert" className="text-[11px] text-destructive">
+                  {text("End date must be on or after start date")}
+                </p>
+              )}
+            </div>
+          )}
+        </div>
       </FilterSection>
     )
   }
@@ -335,6 +398,7 @@ export function CrmFilterSidebar({
   onUpdateNumber,
   onUpdateText,
   onUpdateDate,
+  onUpdateCustomDateRange,
   onClearAll,
   onAddAdvancedFilter,
   onRemoveAdvancedFilter,
@@ -444,7 +508,7 @@ export function CrmFilterSidebar({
                     const conf = getConfig(propId);
                     return (
                       <span key={propId} className="inline-flex items-center gap-1.5 h-6 px-2.5 bg-status-purple-light text-status-purple text-[12px] font-semibold rounded-full border border-status-purple/20">
-                        {conf ? conf.label : propId}: {dateRangeLabel(language ?? "en", range)}
+                        {conf ? conf.label : propId}: {formatDateChipValue(range, filters.customDateRanges?.[propId], language, text)}
                         {/* Without a handler the button could not clear anything, so it is not a button. */}
                         {onUpdateDate && (
                           <button onClick={() => onUpdateDate(propId, "all")} className="ms-1"><X className="h-3 w-3" /></button>
@@ -508,6 +572,7 @@ export function CrmFilterSidebar({
                         onUpdateNumber={onUpdateNumber}
                         onUpdateText={onUpdateText}
                         onUpdateDate={onUpdateDate}
+                        onUpdateCustomDateRange={onUpdateCustomDateRange}
                         text={text}
                       />
                     ))}
@@ -527,6 +592,7 @@ export function CrmFilterSidebar({
                   onUpdateNumber={onUpdateNumber}
                   onUpdateText={onUpdateText}
                   onUpdateDate={onUpdateDate}
+                  onUpdateCustomDateRange={onUpdateCustomDateRange}
                   text={text}
                 />
               ));

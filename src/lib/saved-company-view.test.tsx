@@ -66,6 +66,29 @@ describe("saved company views (C5)", () => {
     expect(definition.filters.filter).toBeNull()
   })
 
+  it("reopens a saved view with a custom date range intact", () => {
+    const filters: GenericCrmFilters = {
+      ...empty,
+      dateRanges: { createDate: "custom", "last-modified-date": "custom" },
+      customDateRanges: {
+        createDate: { from: "2026-05-01", to: "2026-05-10" },
+        "last-modified-date": { from: "2026-04-01", to: "" },
+      },
+    }
+    const definition = encode(filters, { sortBy: "owner", sortDir: "asc" })
+    const decoded = decodeCompanyDefinition(definition)
+
+    expect(decoded.unsupported).toBe(false)
+    expect(decoded.filters.dateRanges).toEqual({ createDate: "custom", "last-modified-date": "custom" })
+    expect(decoded.filters.customDateRanges).toEqual({
+      createDate: { from: "2026-05-01", to: "2026-05-10" },
+      "last-modified-date": { from: "2026-04-01", to: "" },
+    })
+    expect(decoded.sorting).toEqual([{ id: "owner", desc: false }])
+    expect(companyDefinitionKey(encode(decoded.filters, { sortBy: "owner", sortDir: "asc" })))
+      .toBe(companyDefinitionKey(definition))
+  })
+
   it("refuses a definition from another schema", () => {
     expect(() => decodeCompanyDefinition({ schema_version: 2 } as never)).toThrow()
   })

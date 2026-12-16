@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest"
 import {
+  coerceLayoutValueForSubmit,
   validateLayoutFieldFormat,
   validateLayoutFields,
 } from "./form-layout-utils"
@@ -77,5 +78,23 @@ describe("validateLayoutFieldFormat", () => {
       first_name: "Required",
       email: "invalid_email",
     })
+  })
+
+  it("parses Arabic-Indic and Persian numbers and rejects ambiguous inputs", () => {
+    const employeesField = makeField({ id: "employee_count", field_type: "number", type: "number" })
+    const revenueField = makeField({ id: "annual_revenue", field_type: "currency", type: "currency" })
+
+    expect(validateLayoutFieldFormat(employeesField, "١٢٣")).toBeNull()
+    expect(validateLayoutFieldFormat(employeesField, "۱۲۳")).toBeNull()
+    expect(validateLayoutFieldFormat(revenueField, "١٬٢٣٤٫٥٠")).toBeNull()
+    expect(validateLayoutFieldFormat(employeesField, "1,5")).toBe("invalid_number")
+    expect(validateLayoutFieldFormat(revenueField, "1.234,5")).toBe("invalid_number")
+    expect(validateLayoutFieldFormat(employeesField, "-٥")).toBe("negative_number")
+    expect(validateLayoutFieldFormat(revenueField, "-١٠٠")).toBe("negative_number")
+
+    expect(coerceLayoutValueForSubmit(employeesField, "١٢٣")).toBe(123)
+    expect(coerceLayoutValueForSubmit(employeesField, "۱۲۳")).toBe(123)
+    expect(coerceLayoutValueForSubmit(revenueField, "١٬٢٣٤٫٥٠")).toBe(1234.5)
+    expect(coerceLayoutValueForSubmit(employeesField, "1,5")).toBe("1,5")
   })
 })

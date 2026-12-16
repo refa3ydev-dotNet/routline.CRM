@@ -14,6 +14,7 @@ import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import DateTimePicker from "@/components/shared/date-time-picker"
 import { DatePicker } from "@/components/shared/date-picker"
+import { ar as arabicLocale } from "date-fns/locale"
 import { ActivityTaskCard } from "@/components/activity/ActivityTaskCard"
 import { ActivityLogCard } from "@/components/activity/ActivityLogCard"
 import { ActivityTicketCard } from "@/components/activity/ActivityTicketCard"
@@ -293,6 +294,7 @@ export function ActivityFeedCenterPanel({
 }: ActivityFeedCenterPanelProps) {
   const entityIdKey = `${entityType}_id`
   const dir = displayDir({ language })
+  const pickerLocale = displayLanguage({ language }) === 'ar' ? arabicLocale : undefined
   const text = (value: string, params?: TranslationParams) => displayText({ language }, value, params)
   /** Arabic keeps Latin digits, the same as every other localized date on this page. */
   const locale = displayLanguage({ language }) === 'ar' ? 'ar-EG-u-nu-latn' : 'en-US'
@@ -620,6 +622,10 @@ export function ActivityFeedCenterPanel({
                   <div className="space-y-1.5">
                     <label className="text-[12px] font-medium text-muted-foreground block">{text('Due date')}</label>
                     <DateTimePicker
+                      dir={dir}
+                      locale={pickerLocale}
+                      dateLabel={text('Due date')}
+                      timeLabel={text('Time')}
                       value={(window as any).__taskDueDate || resolveSmartDate("in_3_days") + " 08:00 AM"}
                       onChange={(val) => {
                         const parts = val.split(" ")
@@ -661,6 +667,10 @@ export function ActivityFeedCenterPanel({
                   <div className="space-y-1.5">
                     <label className="text-[12px] font-medium text-muted-foreground block">{text('Reminder')}</label>
                     <DateTimePicker
+                      dir={dir}
+                      locale={pickerLocale}
+                      dateLabel={text('Reminder')}
+                      timeLabel={text('Time')}
                       value={(window as any).__taskReminder || ""}
                       onChange={(val) => (window as any).__taskReminder = val}
                       placeholder={text('No reminder')}
@@ -821,15 +831,15 @@ export function ActivityFeedCenterPanel({
                 <div className="grid grid-cols-3 gap-3">
                   <div>
                     <span className="text-[11px] text-muted-foreground mb-1.5 block">{text('Create date')}</span>
-                    <DatePicker value={ticketDraft.createDate} onChange={(v) => patchTicketDraft({ createDate: v })} />
+                    <DatePicker dir={dir} locale={pickerLocale} aria-label={text('Create date')} value={ticketDraft.createDate} onChange={(v) => patchTicketDraft({ createDate: v })} />
                   </div>
                   <div>
                     <span className="text-[11px] text-muted-foreground mb-1.5 block">{text('Close date')}</span>
-                    <DatePicker value={ticketDraft.closeDate} onChange={(v) => patchTicketDraft({ closeDate: v })} />
+                    <DatePicker dir={dir} locale={pickerLocale} aria-label={text('Close date')} value={ticketDraft.closeDate} onChange={(v) => patchTicketDraft({ closeDate: v })} />
                   </div>
                   <div>
                     <span className="text-[11px] text-muted-foreground mb-1.5 block">{text('Last Closed Date')}</span>
-                    <DatePicker value={ticketDraft.lastClosedDate} onChange={(v) => patchTicketDraft({ lastClosedDate: v })} />
+                    <DatePicker dir={dir} locale={pickerLocale} aria-label={text('Last Closed Date')} value={ticketDraft.lastClosedDate} onChange={(v) => patchTicketDraft({ lastClosedDate: v })} />
                   </div>
                 </div>
                 <div className="grid grid-cols-3 gap-3">

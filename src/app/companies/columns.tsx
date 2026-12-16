@@ -102,6 +102,7 @@ export function getCompanyColumns(lifecycleStages: LifecycleStageOption[], displ
   },
   {
     id: "owner",
+    accessorFn: (row) => row.owner ? `${row.owner.first_name} ${row.owner.last_name || ""}`.trim() : "",
     header: text("Company owner"),
     cell: ({ row }) => {
       const owner = row.original.owner
@@ -117,8 +118,7 @@ export function getCompanyColumns(lifecycleStages: LifecycleStageOption[], displ
       )
     },
     size: 200,
-    // Owner is a joined record; the list endpoint has no owner-name sort key.
-    enableSorting: false,
+    enableSorting: true,
   },
   {
     accessorKey: "phone",
@@ -147,8 +147,7 @@ export function getCompanyColumns(lifecycleStages: LifecycleStageOption[], displ
         color: s.color,
       }))
     },
-    // Stage ids are not part of the list sort allowlist yet.
-    enableSorting: false,
+    enableSorting: true,
   },
   {
     id: "createDate",

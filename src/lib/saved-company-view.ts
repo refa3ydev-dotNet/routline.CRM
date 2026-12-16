@@ -124,6 +124,7 @@ export function decodeCompanyDefinition(definition: SavedCompanyDefinition): {
       },
       numbers: restored?.numbers ?? {},
       dateRanges: restored?.dateRanges ?? {},
+      customDateRanges: restored?.customDateRanges ?? {},
       advancedFilters: restored?.advancedFilters ?? [],
     },
     sorting: [{ id: SORT_COLUMN[definition.sort.field] ?? definition.sort.field, desc: definition.sort.direction === "desc" }],

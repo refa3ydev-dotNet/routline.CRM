@@ -38,6 +38,7 @@ import { ALL_ACTIVITY_TYPES } from "@/components/activity/ActivityFilterPopover"
 
 import dynamic from "next/dynamic"
 const NoteEditorSheet = dynamic(() => import("@/components/activities/NoteEditorSheet").then(m => ({ default: m.NoteEditorSheet })), { ssr: false })
+const CallEditorSheet = dynamic(() => import("@/components/activities/CallEditorSheet").then(m => ({ default: m.CallEditorSheet })), { ssr: false })
 const AddDealSheet = dynamic(
   () => import("@/app/contacts/[id]/add-deal-sheet").then(mod => ({ default: mod.AddDealSheet })),
   { ssr: false }
@@ -87,6 +88,7 @@ import { useRealtime } from "@/hooks/use-realtime"
 import { useAuth } from "@/hooks/use-auth"
 import { useSettingsLanguage } from "@/components/settings/SettingsLanguageProvider"
 import { applicationText, formatCount } from "@/lib/application-i18n"
+import { normalizePhoneDigits, parseLocaleNumber } from "@/lib/locale-number"
 import { useCompanyLinkCandidates, useCompanyOpenDeals, useCompanyRelated } from "./use-company-related"
 import type { FieldOption } from "@/components/crm/EditableField"
 import { PropertyHistoryDialog } from "@/components/crm/detail/PropertyHistoryDialog"
@@ -196,6 +198,7 @@ export default function CompanyDetailPage() {
   const [notes, setNotes] = React.useState<any[]>([])
   const [activities, setActivities] = React.useState<any[]>([])
   const [isNoteSheetOpen, setIsNoteSheetOpen] = React.useState(false)
+  const [isCallSheetOpen, setIsCallSheetOpen] = React.useState(false)
   /** History pill – mirrors the cards of the Related rail. */
   const [activeTab, setActiveTab] = React.useState('all')
   /** Associations and audit trail loaded for the Related rail. */
@@ -228,6 +231,7 @@ export default function CompanyDetailPage() {
           activitiesService.getAll({ workspace_id: companyWorkspaceId, company_id: id, limit: 200 }),
           fetchRecordRelations({
             selfId: id,
+            recordType: "company",
             companyIds: [id],
             includeCompanyContacts: true,
             includeCompanyDeals: true,
@@ -318,16 +322,48 @@ export default function CompanyDetailPage() {
       toast.error(denied)
       throw new RefusedWrite(denied)
     }
+    const normalizedData: Partial<Company> = { ...data }
+    if (typeof normalizedData.phone === "string") {
+      normalizedData.phone = normalizePhoneDigits(normalizedData.phone)
+    }
+    if (typeof (normalizedData as Record<string, unknown>).employee_count === "string") {
+      const raw = String((normalizedData as Record<string, unknown>).employee_count).trim()
+      if (!raw) {
+        normalizedData.employee_count = null
+      } else {
+        const parsed = parseLocaleNumber(raw, { allowNegative: false })
+        if (!parsed.ok) {
+          const message = text("Enter a non-negative number")
+          toast.error(message)
+          throw new RefusedWrite(message)
+        }
+        normalizedData.employee_count = parsed.value
+      }
+    }
+    if (typeof (normalizedData as Record<string, unknown>).annual_revenue === "string") {
+      const raw = String((normalizedData as Record<string, unknown>).annual_revenue).trim()
+      if (!raw) {
+        normalizedData.annual_revenue = null
+      } else {
+        const parsed = parseLocaleNumber(raw, { allowNegative: false })
+        if (!parsed.ok) {
+          const message = text("Enter a non-negative number")
+          toast.error(message)
+          throw new RefusedWrite(message)
+        }
+        normalizedData.annual_revenue = parsed.value
+      }
+    }
     try {
       // The version shown on this page: a newer change by someone else answers 412, never an overwrite.
-      const res = await companiesService.update(company.id, data, company.workspace_id!, companyVersion(company))
+      const res = await companiesService.update(company.id, normalizedData, company.workspace_id!, companyVersion(company))
       if (res.error) {
         // Thrown after reporting: a typed field keeps the refused value with this reason, a choice
         // returns to the saved value; neither shows the refused value as saved.
-        const target = companyCompareTarget(data as Record<string, unknown>, company as unknown as Record<string, unknown>)
+        const target = companyCompareTarget(normalizedData as Record<string, unknown>, company as unknown as Record<string, unknown>)
         const reload = () => void reloadQuietly()
         throw new RefusedWrite(reportCompanyWriteError({ error: res.error, language, text, fallback: text("Failed to update company"),
-          draft: target ? target.draft : draftOf(Object.values(data)[0]), onReload: reload,
+          draft: target ? target.draft : draftOf(Object.values(normalizedData)[0]), onReload: reload,
           onCompare: target && canCompareCompany() ? () => openCompanyCompare({
             companyId: company.id, workspaceId: company.workspace_id!, field: target.field, draft: target.draft,
             label: companyFieldCaption(text, target.field), onReload: reload,
@@ -998,7 +1034,7 @@ export default function CompanyDetailPage() {
 
         {/* Association cards shared with the contact detail page */}
         <TaskListCard tasks={taskItems} language={language} dir={dir} />
-        <CallListCard calls={callItems} language={language} dir={dir} />
+        <CallListCard calls={callItems} onLogCall={() => setIsCallSheetOpen(true)} language={language} dir={dir} />
         {/* Orders linked to this company, paged from the server with their whole count (C6). */}
         <OrderListCard
           orders={relatedOrders.items.map(order => ({ id: order.id, order_number: order.order_number, title: order.title,
@@ -1062,7 +1098,22 @@ export default function CompanyDetailPage() {
         entityType="company"
         entityId={id as string}
         workspaceId={company?.workspace_id ?? ""}
+        language={language}
+        dir={dir}
       />
+
+      {isCallSheetOpen && (
+        <CallEditorSheet
+          open={isCallSheetOpen}
+          onClose={() => setIsCallSheetOpen(false)}
+          onSaved={() => { setIsCallSheetOpen(false); fetchData() }}
+          entityType="company"
+          entityId={id as string}
+          workspaceId={company?.workspace_id ?? ""}
+          language={language}
+          dir={dir}
+        />
+      )}
 
       <PropertyHistoryDialog
         open={propertyHistoryOpen}

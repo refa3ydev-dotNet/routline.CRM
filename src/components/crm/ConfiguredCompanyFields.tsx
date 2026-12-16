@@ -13,6 +13,9 @@ import { displayDir, displayText } from "@/lib/application-i18n"
 import type { Profile } from "@/lib/types/crm"
 import type { FormLayoutField } from "@/services/form-layouts"
 
+const NUMBER_FIELD_TYPES = new Set(["number", "currency", "percent", "score"])
+const PHONE_FIELD_TYPES = new Set(["tel", "phone_number", "phone"])
+
 export function ConfiguredCompanyFields({
   fields,
   values,
@@ -23,6 +26,7 @@ export function ConfiguredCompanyFields({
   dir,
   nameInputRef,
   namePlaceholder = "e.g. Rootline CRM",
+  localeNumberInputs = false,
 }: {
   fields: FormLayoutField[]
   values: Record<string, unknown>
@@ -33,6 +37,11 @@ export function ConfiguredCompanyFields({
   dir?: "ltr" | "rtl"
   nameInputRef?: React.RefObject<HTMLInputElement | null>
   namePlaceholder?: string
+  /**
+   * Opt-in: renders numeric company inputs as `type="text" inputMode="decimal"` so browsers do not
+   * block Arabic-Indic / Persian digits, and isolates phone inputs in LTR. Defaults to `false`.
+   */
+  localeNumberInputs?: boolean
 }) {
   const resolvedDir = displayDir({ language, dir })
   const text = (v: string) => displayText({ language }, v)
@@ -110,6 +119,47 @@ export function ConfiguredCompanyFields({
               dir={resolvedDir}
             />
           )
+        }
+
+        if (localeNumberInputs) {
+          const fieldType = field.field_type || field.type || "text"
+          const isNumericField =
+            NUMBER_FIELD_TYPES.has(fieldType) &&
+            !(field.id === "currency" && field.storage_kind === "system")
+          if (isNumericField) {
+            return (
+              <FormField key={field.id} label={label} htmlFor={field.id} required={required} error={error}>
+                <Input
+                  id={field.id}
+                  type="text"
+                  inputMode="decimal"
+                  dir="ltr"
+                  aria-invalid={Boolean(error) || undefined}
+                  value={value === undefined || value === null ? "" : String(value)}
+                  onChange={(e) => onChange(field.id, e.target.value)}
+                />
+              </FormField>
+            )
+          }
+
+          const isPhoneField =
+            PHONE_FIELD_TYPES.has(fieldType) ||
+            field.id === "phone" ||
+            field.payload_key === "phone"
+          if (isPhoneField) {
+            return (
+              <FormField key={field.id} label={label} htmlFor={field.id} required={required} error={error}>
+                <Input
+                  id={field.id}
+                  type="tel"
+                  dir="ltr"
+                  aria-invalid={Boolean(error) || undefined}
+                  value={value === undefined || value === null ? "" : String(value)}
+                  onChange={(e) => onChange(field.id, e.target.value)}
+                />
+              </FormField>
+            )
+          }
         }
 
         return (

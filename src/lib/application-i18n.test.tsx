@@ -20,6 +20,31 @@ describe('applicationText', () => {
     expect(applicationText('en', 'Save')).toBe('Save')
     expect(applicationText('en', 'Showing {start}–{end} of {total} records', { start: 1, end: 25, total: 120 }))
       .toBe('Showing 1–25 of 120 records')
+    expect(applicationText('en', '{label} from', { label: 'Create date' })).toBe('Create date from')
+    expect(applicationText('en', '{label} to', { label: 'Create date' })).toBe('Create date to')
+    expect(applicationText('en', 'From {from} to {to}', { from: '2026-05-01', to: '2026-05-10' }))
+      .toBe('From 2026-05-01 to 2026-05-10')
+    expect(applicationText('en', 'Until {date}', { date: '2026-05-10' })).toBe('Until 2026-05-10')
+    expect(applicationText('en', 'End date must be on or after start date'))
+      .toBe('End date must be on or after start date')
+    expect(applicationText('ar', '{label} from', { label: 'تاريخ الإنشاء' })).toBe('من تاريخ تاريخ الإنشاء')
+    expect(applicationText('ar', '{label} to', { label: 'تاريخ الإنشاء' })).toBe('إلى تاريخ تاريخ الإنشاء')
+    expect(applicationText('ar', 'From {from} to {to}', { from: '2026-05-01', to: '2026-05-10' }))
+      .toBe('من 2026-05-01 إلى 2026-05-10')
+    expect(applicationText('ar', 'Until {date}', { date: '2026-05-10' })).toBe('حتى 2026-05-10')
+    expect(applicationText('ar', 'End date must be on or after start date'))
+      .toBe('يجب أن يكون تاريخ الانتهاء في تاريخ البدء أو بعده')
+    expect(applicationText('ar', 'Expand')).toBe('توسيع')
+    expect(applicationText('ar', 'Collapse')).toBe('تصغير')
+    expect(applicationText('ar', 'Time')).toBe('الوقت')
+    expect(applicationText('ar', 'Select date & time')).toBe('اختر التاريخ والوقت')
+    expect(applicationText('ar', 'e.g. 05:30')).toBe('مثال: 05:30')
+    expect(applicationText('ar', 'Assigned To')).toBe('مُعيّن إلى')
+    expect(
+      applicationText('ar', 'Invalid number filter for {filters}. Enter a valid non-negative number.', {
+        filters: 'عدد الموظفين',
+      })
+    ).toBe('قيمة فلتر رقمي غير صالحة للحقل: عدد الموظفين. أدخل رقمًا غير سالب صالحًا.')
   })
 
   it('falls back to the key instead of breaking on an unknown entry', () => {

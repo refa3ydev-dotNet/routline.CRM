@@ -125,19 +125,42 @@ describe('filterFieldLabel', () => {
   })
 
   it('keeps the English name for an unknown field instead of inventing a translation', () => {
-    expect(filterFieldLabel('ar', 'annual-revenue', 'Annual revenue')).toBe('Annual revenue')
+    expect(filterFieldLabel('ar', 'quick-context', 'Quick context')).toBe('Quick context')
     expect(filterFieldLabel('en', 'company-name', 'Company name')).toBe('Company name')
+    // Company catalog fields gained Arabic labels in C2; they are known now, not invented.
+    expect(filterFieldLabel('ar', 'annual-revenue', 'Annual revenue')).toBe('الإيرادات السنوية')
   })
 
   it('does not translate a custom field whose name matches a known label', () => {
     expect(filterFieldLabel('ar', 'my_custom_field', 'Company name')).toBe('Company name')
-    expect(filterFieldLabel('ar', 'annual-revenue', 'Company')).toBe('Company')
+    expect(filterFieldLabel('ar', 'quick-context', 'Company')).toBe('Company')
     expect(filterFieldLabel('ar', 'property:7f3a', 'Company name')).toBe('Company name')
   })
 
   it('never renames a workspace property, whose label belongs to the user', () => {
     expect(filterFieldLabel('ar', 'property:7f3a', 'قطاع مخصص')).toBe('قطاع مخصص')
     expect(filterFieldLabel('ar', 'property:7f3a', 'Custom industry')).toBe('Custom industry')
+  })
+
+  it('translates all 11 C9 company activity, deal and contact More filter labels in Arabic', () => {
+    const expected: [string, string, string][] = [
+      ['last-engagement-date', 'Last Engagement Date', 'تاريخ آخر تفاعل'],
+      ['last-contacted', 'Last contacted', 'آخر تواصل'],
+      ['last-logged-call-date', 'Last Logged Call Date', 'تاريخ آخر مكالمة مسجلة'],
+      ['number-of-times-contacted', 'Number of times contacted', 'عدد مرات التواصل'],
+      ['next-activity-date', 'Next activity date', 'تاريخ النشاط التالي'],
+      ['last-open-task-date', 'Last Open Task Date', 'تاريخ آخر مهمة مفتوحة'],
+      ['number-of-associated-deals', 'Number of Associated Deals', 'عدد الصفقات المرتبطة'],
+      ['number-of-open-deals', 'Number of open deals', 'عدد الصفقات المفتوحة'],
+      ['first-deal-created-date', 'First deal created date', 'تاريخ إنشاء أول صفقة'],
+      ['recent-deal-close-date', 'Recent deal close date', 'تاريخ إغلاق آخر صفقة رابحة'],
+      ['number-of-associated-contacts', 'Number of associated contacts', 'عدد جهات الاتصال المرتبطة'],
+    ]
+
+    for (const [id, english, arabic] of expected) {
+      expect(filterFieldLabel('ar', id, english), id).toBe(arabic)
+      expect(filterFieldLabel('en', id, english), `${id} en`).toBe(english)
+    }
   })
 })
 
@@ -166,7 +189,7 @@ describe('filterUnavailableReason', () => {
 
   it('answers a group, a field and an unknown key with their own sentences', () => {
     expect(filterUnavailableReason('ar', 'activity', sentence))
-      .toBe('المكالمات والاجتماعات والمهام والتسلسلات غير مخزنة بعد.')
+      .toBe('الاجتماعات والحجوزات والتسلسلات وتتبع البريد الإلكتروني غير مخزنة بعد.')
     expect(filterUnavailableReason('ar', 'no_source', sentence))
       .toBe('هذا الفلتر بلا مصدر بيانات في الاستعلام بعد.')
     expect(filterUnavailableReason('ar', 'field', 'Postal codes are not imported.'))
@@ -178,6 +201,28 @@ describe('filterUnavailableReason', () => {
     expect(filterUnavailableReason('ar', 'a_new_group', sentence)).toBe(neutral)
     expect(filterUnavailableReason('ar', null, sentence)).toBe(neutral)
     expect(neutral).toBe('هذا الفلتر غير متاح بعد.')
+  })
+
+  it('translates the updated C9 group reasons and per-actor permission reasons in Arabic', () => {
+    expect(filterUnavailableReason('ar', 'activity', 'Meetings, emails and booking tools are not stored yet.'))
+      .toBe('الاجتماعات والحجوزات والتسلسلات وتتبع البريد الإلكتروني غير مخزنة بعد.')
+    expect(filterUnavailableReason('ar', 'deals', 'Deal amounts span several currencies and no exchange-rate source exists.'))
+      .toBe('مبالغ الصفقات بعملات متعددة ولا يوجد مصدر لأسعار الصرف.')
+    expect(filterUnavailableReason('ar', 'sales', 'Owner assignment history and team membership are not available for filtering.'))
+      .toBe('تاريخ تعيين المسؤول وعضوية الفريق غير متاحين للتصفية.')
+
+    expect(filterUnavailableReason('ar', 'permission_deals', 'Requires permission to view deals.'))
+      .toBe('يتطلب صلاحية عرض الصفقات.')
+    expect(filterUnavailableReason('ar', 'permission_calls', 'Requires permission to view calls.'))
+      .toBe('يتطلب صلاحية عرض المكالمات.')
+    expect(filterUnavailableReason('ar', 'permission_tasks', 'Requires permission to view tasks.'))
+      .toBe('يتطلب صلاحية عرض المهام.')
+    expect(filterUnavailableReason('ar', 'permission_contacts', 'Requires permission to view contacts.'))
+      .toBe('يتطلب صلاحية عرض جهات الاتصال.')
+    expect(filterUnavailableReason('ar', 'permission_activities', 'Requires permission to view calls, notes, or tasks.'))
+      .toBe('يتطلب صلاحية عرض المكالمات أو الملاحظات أو المهام.')
+    expect(filterUnavailableReason('en', 'permission_deals', 'Requires permission to view deals.'))
+      .toBe('Requires permission to view deals.')
   })
 })
 

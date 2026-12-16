@@ -13,6 +13,7 @@ import {
 } from "@/components/ui/select"
 import { FormField } from "@/components/shared/FormField"
 import DateTimePicker from "@/components/shared/date-time-picker"
+import { ar as arabicLocale } from "date-fns/locale"
 import { TiptapEditorSkeleton } from "@/components/shared/LoadingSkeleton"
 import { SMART_DATE_OPTIONS, resolveSmartDate } from "@/components/shared/smart-date"
 import { DynamicFormLayoutField } from "@/components/crm/DynamicFormLayoutField"
@@ -110,7 +111,7 @@ export function ConfiguredTaskFields({
           >
             <SelectValue placeholder={placeholder} />
           </SelectTrigger>
-          <SelectContent dir={resolvedDir} position="popper" sideOffset={4}>
+          <SelectContent dir={resolvedDir} lang={language} position="popper" sideOffset={4}>
             {options.map((opt) => (
               <SelectItem key={opt.value} value={opt.value}>
                 {language === "ar" ? opt.labelAr : opt.label}
@@ -205,6 +206,11 @@ export function ConfiguredTaskFields({
           return (
             <FormField key="task-schedule" label={text("Due date")} required={required} error={error}>
               <DateTimePicker
+                dir={resolvedDir}
+                locale={language === "ar" ? arabicLocale : undefined}
+                dateLabel={text("Due date")}
+                timeLabel={text("Time")}
+                placeholder={language === "ar" ? text("Select date") : undefined}
                 value={dueDateTime}
                 onChange={(val) => {
                   onSmartDateChange("custom")
@@ -271,7 +277,7 @@ export function ConfiguredTaskFields({
                 >
                   <SelectValue placeholder={text("None")} />
                 </SelectTrigger>
-                <SelectContent dir={resolvedDir} position="popper" sideOffset={4}>
+                <SelectContent dir={resolvedDir} lang={language} position="popper" sideOffset={4}>
                   {!required && <SelectItem value="none">{text("None")}</SelectItem>}
                   {list.map((opt) => (
                     <SelectItem key={opt.id} value={opt.id}>

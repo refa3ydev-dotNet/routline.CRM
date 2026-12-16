@@ -49,3 +49,65 @@ it("surfaces a failed document request instead of claiming there are no document
   )
   await expect(fetchRecordRelations({ companyIds: ["company-a"] })).rejects.toThrow()
 })
+
+it("sends record_type for company, deal, ticket, and contact selfIds on /audit-log", async () => {
+  state.get.mockResolvedValue({ data: { data: [] }, error: null })
+
+  await fetchRecordRelations({ selfId: "co-1", companyIds: ["co-1"] })
+  expect(state.get).toHaveBeenCalledWith("/audit-log", {
+    record_id: "co-1",
+    record_type: "company",
+    limit: 200,
+  })
+
+  state.get.mockClear()
+  await fetchRecordRelations({
+    selfId: "deal-1",
+    contactIds: ["ct-1"],
+    companyIds: ["co-1"],
+    dealIds: ["deal-1"],
+  })
+  expect(state.get).toHaveBeenCalledWith("/audit-log", {
+    record_id: "deal-1",
+    record_type: "deal",
+    limit: 200,
+  })
+
+  state.get.mockClear()
+  await fetchRecordRelations({
+    selfId: "tk-1",
+    ticketIds: ["tk-1"],
+    contactIds: ["ct-1"],
+  })
+  expect(state.get).toHaveBeenCalledWith("/audit-log", {
+    record_id: "tk-1",
+    record_type: "ticket",
+    limit: 200,
+  })
+
+  state.get.mockClear()
+  await fetchRecordRelations({ selfId: "ct-1", contactIds: ["ct-1"] })
+  expect(state.get).toHaveBeenCalledWith("/audit-log", {
+    record_id: "ct-1",
+    record_type: "contact",
+    limit: 200,
+  })
+})
+
+it("uses explicit recordType when provided and omits record_type when selfId kind is unknown", async () => {
+  state.get.mockResolvedValue({ data: { data: [] }, error: null })
+
+  await fetchRecordRelations({ selfId: "prod-1", recordType: "product" })
+  expect(state.get).toHaveBeenCalledWith("/audit-log", {
+    record_id: "prod-1",
+    record_type: "product",
+    limit: 200,
+  })
+
+  state.get.mockClear()
+  await fetchRecordRelations({ selfId: "doc-1", companyIds: ["co-1"] })
+  expect(state.get).toHaveBeenCalledWith("/audit-log", {
+    record_id: "doc-1",
+    limit: 200,
+  })
+})

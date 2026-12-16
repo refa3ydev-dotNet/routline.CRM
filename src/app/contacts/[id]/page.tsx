@@ -255,7 +255,7 @@ export default function ContactDetailPage() {
   const refreshAudit = React.useCallback(async () => {
     if (!workspaceId) return
     try {
-      const { data } = await api.get<{ data: AuditEntry[] }>('/audit-log', { record_id: id, limit: 200 })
+      const { data } = await api.get<{ data: AuditEntry[] }>('/audit-log', { record_id: id, record_type: 'contact', limit: 200 })
       setAuditEntries(data?.data || [])
     } catch {
       // Keep whatever History is already showing.
@@ -328,7 +328,7 @@ export default function ContactDetailPage() {
         docsLoadPromise,
         api.get<{ data: RelatedLineItem[] }>('/line-items', { limit: 500 }),
         productsService.getAll({}, { limit: 100 }),
-        api.get<{ data: AuditEntry[] }>('/audit-log', { record_id: id, limit: 200 }),
+        api.get<{ data: AuditEntry[] }>('/audit-log', { record_id: id, record_type: 'contact', limit: 200 }),
       ])
 
       if (contactRes.error) throw contactRes.error

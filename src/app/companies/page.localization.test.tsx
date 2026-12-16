@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import type { Company } from "@/lib/types/crm"
 import { toast } from "sonner"
-import type { GenericActiveFilter } from "@/components/crm/CrmFilterBar"
+import type { GenericActiveFilter, MoreFilterCategory } from "@/components/crm/CrmFilterBar"
 import type { PropertyFromDB } from "@/hooks/use-properties"
 
 /**
@@ -27,6 +27,7 @@ const state = vi.hoisted(() => ({
   filterBar: null as null | {
     language?: string; dir?: string; placeholder?: string
     filters: GenericActiveFilter[]; onOpen: () => void
+    moreFilters?: MoreFilterCategory[]
   },
   viewMode: 'table' as 'table' | 'board',
   /** What the language switcher in the account settings would call after the server confirms it. */
@@ -155,11 +156,13 @@ vi.mock("@/components/crm/CrmFilterBar", () => ({
   CrmFilterBar: (props: {
     language?: string; dir?: string; placeholder?: string
     activeFilters: GenericActiveFilter[]; onAdvancedFilterClick: () => void
+    moreFilters?: MoreFilterCategory[]
     viewMode: 'table' | 'board'; onViewModeChange: (mode: 'table' | 'board') => void
   }) => {
     state.filterBar = {
       language: props.language, dir: props.dir, placeholder: props.placeholder,
       filters: props.activeFilters, onOpen: props.onAdvancedFilterClick,
+      moreFilters: props.moreFilters,
     }
     state.viewMode = props.viewMode
     return (
@@ -439,7 +442,7 @@ it("localizes the Sidebar chrome and the reason a filter is unavailable", async 
   expect(section).toBeDefined()
   await act(async () => section!.click())
   await vi.waitFor(() => expect(text()).toContain('نشاط الشركة'))
-  expect(text()).toContain('المكالمات والاجتماعات والمهام والتسلسلات غير مخزنة بعد.')
+  expect(text()).toContain('الاجتماعات والحجوزات والتسلسلات وتتبع البريد الإلكتروني غير مخزنة بعد.')
   expect(text()).not.toContain('Calls, meetings, tasks and sequences are not stored yet.')
 })
 
@@ -836,4 +839,39 @@ it("re-reads columns with more than 100 loaded cards in capped pages and resets 
   await vi.waitFor(() => expect(state.board!.columns.find(column => column.id === "lead")?.nextPage).toBe(2))
   expect(state.boardQuery.mock.calls.slice(callsBeforeFilter)).toHaveLength(1)
   expect(state.board!.data.filter(row => row.lifecycle_stage === "lead")).toHaveLength(20)
+})
+
+it("localizes Unassigned owner, No stage, and capability-aware More filters in Arabic while sending language-independent queries", async () => {
+  answer()
+  await open("ar")
+
+  const owner = state.filterBar!.filters.find(f => f.id === "owner")!
+  const stage = state.filterBar!.filters.find(f => f.id === "lifecycle_stage")!
+  expect(owner.options).toContainEqual({ value: "unassigned", label: "غير معيّن" })
+  expect(stage.options).toContainEqual({ value: "__no_stage__", label: "بلا مرحلة" })
+
+  // More menu categories, labels and unavailable reasons are localized in Arabic.
+  const activityGroup = state.filterBar!.moreFilters?.find(g => g.category === "نشاط الشركة")
+  expect(activityGroup).toBeDefined()
+  const emailItem = activityGroup!.items.find(i => i.id === "last-logged-outgoing-email-date")
+  expect(emailItem).toMatchObject({
+    available: false,
+    reason: "الاجتماعات والحجوزات والتسلسلات وتتبع البريد الإلكتروني غير مخزنة بعد.",
+  })
+  const infoGroup = state.filterBar!.moreFilters?.find(g => g.category === "معلومات الشركة")
+  expect(infoGroup?.items.find(i => i.id === "city")).toMatchObject({
+    name: "المدينة",
+    available: true,
+  })
+
+  // Selecting Unassigned and No stage in Arabic sends the exact same query flags as English.
+  await act(async () => owner.onChange(["unassigned"]))
+  await act(async () => stage.onChange(["__no_stage__"]))
+  await vi.waitFor(() => {
+    const sent = state.query.mock.calls.at(-1)?.[0]
+    expect(sent.ownerIds).toEqual([])
+    expect(sent.ownerUnassigned).toBe(true)
+    expect(sent.lifecycleStages).toEqual([])
+    expect(sent.stageUnassigned).toBe(true)
+  })
 })

@@ -80,3 +80,22 @@ it("keeps the previous English / LTR rendering when no language is passed", asyn
   expect(content).toContain('No tasks yet.')
   expect(content).toContain('No orders yet.')
 })
+
+it("offers to log a call only when the page passes onLogCall, in the page's language", async () => {
+  let logged = 0
+  await render(<CallListCard calls={[]} onLogCall={() => { logged += 1 }} language="ar" dir="rtl" />)
+  const buttons = Array.from(document.body.querySelectorAll("button"))
+  const add = buttons.find((button) => button.getAttribute("aria-label") === "تسجيل مكالمة")
+  const empty = buttons.find((button) => button.textContent === "+ تسجيل مكالمة")
+  expect(add).toBeDefined()
+  expect(empty).toBeDefined()
+  await act(async () => { add!.click() })
+  await act(async () => { empty!.click() })
+  expect(logged).toBe(2)
+  await dispose?.()
+  dispose = undefined
+
+  await render(<CallListCard calls={[]} language="ar" dir="rtl" />)
+  expect(document.body.querySelector('button[aria-label="تسجيل مكالمة"]')).toBeNull()
+  expect(document.body.textContent).not.toContain("+ تسجيل مكالمة")
+})

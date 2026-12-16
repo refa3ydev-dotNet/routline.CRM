@@ -193,6 +193,7 @@ export default function DealDetailPage() {
           activitiesService.getAll({ workspace_id: dealWorkspaceId, deal_id: id, limit: 200 }),
           fetchRecordRelations({
             selfId: id,
+            recordType: "deal",
             contactIds: dealData?.contact_id ? [dealData.contact_id] : [],
             companyIds: dealData?.company_id ? [dealData.company_id] : [],
             dealIds: [id],

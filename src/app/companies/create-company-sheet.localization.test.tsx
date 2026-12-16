@@ -256,4 +256,125 @@ describe("create company sheet localization", () => {
     await submit()
     expect(sheetText()).toContain("Company name is required")
   })
+
+  it("accepts Arabic digits in employee_count and phone and submits JSON number + Latin phone", async () => {
+    state.customGroups = [
+      {
+        id: "name",
+        label: "Company name",
+        field_type: "text",
+        payload_key: "name",
+        storage_kind: "system",
+        required: true,
+        locked_required: true,
+        selected: true,
+        supported: true,
+        unsupported_reason: null,
+        property_id: null,
+        group_name: "general",
+        configuration: null,
+      },
+      {
+        id: "employee_count",
+        label: "Number of employees",
+        field_type: "number",
+        payload_key: "employee_count",
+        storage_kind: "system",
+        required: false,
+        locked_required: false,
+        selected: true,
+        supported: true,
+        unsupported_reason: null,
+        property_id: null,
+        group_name: "general",
+        configuration: null,
+      },
+      {
+        id: "phone",
+        label: "Phone number",
+        field_type: "tel",
+        payload_key: "phone",
+        storage_kind: "system",
+        required: false,
+        locked_required: false,
+        selected: true,
+        supported: true,
+        unsupported_reason: null,
+        property_id: null,
+        group_name: "general",
+        configuration: null,
+      },
+    ]
+
+    await renderSheet("ar")
+
+    const employeesInput = field("employee_count")
+    const phoneInput = field("phone")
+    expect(employeesInput.type).toBe("text")
+    expect(employeesInput.inputMode).toBe("decimal")
+    expect(phoneInput.type).toBe("tel")
+
+    await type(field("name"), "شركة النور")
+    await type(employeesInput, "١٢٣")
+    await type(phoneInput, "+٢٠١٠٠٠٠٠٠٠٠٠")
+    await submit()
+    await act(async () => {})
+
+    expect(state.create).toHaveBeenCalledTimes(1)
+    const payload = state.create.mock.calls[0][0]
+    expect(payload.employee_count).toBe(123)
+    expect(typeof payload.employee_count).toBe("number")
+    expect(payload.phone).toBe("+201000000000")
+  })
+
+  it("rejects ambiguous number input like 1,5 and 1.234,5 without submitting", async () => {
+    state.customGroups = [
+      {
+        id: "name",
+        label: "Company name",
+        field_type: "text",
+        payload_key: "name",
+        storage_kind: "system",
+        required: true,
+        locked_required: true,
+        selected: true,
+        supported: true,
+        unsupported_reason: null,
+        property_id: null,
+        group_name: "general",
+        configuration: null,
+      },
+      {
+        id: "employee_count",
+        label: "Number of employees",
+        field_type: "number",
+        payload_key: "employee_count",
+        storage_kind: "system",
+        required: false,
+        locked_required: false,
+        selected: true,
+        supported: true,
+        unsupported_reason: null,
+        property_id: null,
+        group_name: "general",
+        configuration: null,
+      },
+    ]
+
+    await renderSheet("ar")
+    await type(field("name"), "شركة النور")
+    await type(field("employee_count"), "1,5")
+    await submit()
+
+    expect(state.create).not.toHaveBeenCalled()
+    expect(field("employee_count").getAttribute("aria-invalid")).toBe("true")
+    expect(sheetText()).toContain("أدخل رقمًا صالحًا")
+
+    await type(field("employee_count"), "1.234,5")
+    await submit()
+
+    expect(state.create).not.toHaveBeenCalled()
+    expect(field("employee_count").getAttribute("aria-invalid")).toBe("true")
+    expect(sheetText()).toContain("أدخل رقمًا صالحًا")
+  })
 })

@@ -1,4 +1,5 @@
 import type { FormLayoutField } from "@/services/form-layouts"
+import { parseLocaleNumber } from "@/lib/locale-number"
 
 const BOOLEAN_TYPES = new Set(["checkbox", "single_checkbox"])
 const NUMBER_TYPES = new Set(["number", "currency", "percent", "score"])
@@ -55,7 +56,18 @@ export function validateLayoutFieldFormat(
   }
 
   if (NUMBER_TYPES.has(type)) {
-    const num = typeof value === "number" ? value : Number(String(value).trim())
+    let num: number
+    if (typeof value === "number") {
+      num = value
+    } else if (typeof value === "string") {
+      const parsed = parseLocaleNumber(value, { allowNegative: true })
+      if (!parsed.ok) {
+        return "invalid_number"
+      }
+      num = parsed.value
+    } else {
+      return "invalid_number"
+    }
     if (!Number.isFinite(num)) {
       return "invalid_number"
     }
@@ -66,7 +78,9 @@ export function validateLayoutFieldFormat(
       (type === "currency" ||
         field.id === "amount" ||
         field.id === "price" ||
-        field.id === "unit_price") &&
+        field.id === "unit_price" ||
+        field.id === "employee_count" ||
+        field.id === "annual_revenue") &&
       num < 0
     ) {
       return "negative_number"
@@ -129,8 +143,8 @@ export function coerceLayoutValueForSubmit(field: FormLayoutField, rawValue: unk
     if (typeof rawValue === "string") {
       const trimmed = rawValue.trim()
       if (!trimmed) return undefined
-      const parsed = Number(trimmed)
-      return Number.isFinite(parsed) ? parsed : rawValue
+      const parsed = parseLocaleNumber(trimmed, { allowNegative: true })
+      return parsed.ok ? parsed.value : rawValue
     }
     return undefined
   }

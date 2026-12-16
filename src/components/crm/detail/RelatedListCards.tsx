@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from "react"
-import { CheckSquare, Package, Phone, ShoppingCart, FileText } from "lucide-react"
+import { CheckSquare, Package, Phone, Plus, ShoppingCart, FileText } from "lucide-react"
 import { formatCurrency } from "@/lib/utils"
 import { displayLanguage, displayText, type CrmDisplayProps } from "@/lib/application-i18n"
 import { RelatedCard, RelatedListItem, RelatedMetaChip } from "@/components/crm/detail/RelatedCard"
@@ -100,7 +100,12 @@ type CallLike = {
   due_date?: string | null
 }
 
-export function CallListCard({ calls, onOpen, language, dir }: { calls: CallLike[]; onOpen?: (id: string) => void } & CrmDisplayProps) {
+export function CallListCard({ calls, onOpen, onLogCall, language, dir }: {
+  calls: CallLike[]
+  onOpen?: (id: string) => void
+  /** When given, the card offers to log a new call; without it the card stays read-only. */
+  onLogCall?: () => void
+} & CrmDisplayProps) {
   const display: CrmDisplayProps = { language, dir }
   return (
     <RelatedCard
@@ -110,6 +115,21 @@ export function CallListCard({ calls, onOpen, language, dir }: { calls: CallLike
       tone="success"
       empty={displayText(display, "No calls logged.")}
       emptyIcon={<EmptyIcon><Phone className="w-6 h-6 text-border" /></EmptyIcon>}
+      emptyAction={onLogCall ? (
+        <button type="button" onClick={onLogCall} className="text-[13px] font-bold text-primary hover:underline">
+          {displayText(display, "+ Log call")}
+        </button>
+      ) : undefined}
+      actions={onLogCall ? (
+        <button
+          type="button"
+          onClick={onLogCall}
+          aria-label={displayText(display, "Log a call")}
+          className="text-[14px] font-bold text-primary hover:underline cursor-pointer flex items-center gap-1"
+        >
+          <Plus className="w-3 h-3" /> {displayText(display, "Add")}
+        </button>
+      ) : undefined}
     >
       {calls.map((call) => {
         const directionKey = call.call_direction?.trim().toLowerCase()

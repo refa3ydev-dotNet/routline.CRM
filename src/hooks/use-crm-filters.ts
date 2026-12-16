@@ -4,6 +4,11 @@ import * as React from "react"
 
 export type DateRangeFilter = "all" | "today" | "yesterday" | "this_week" | "this_month" | "last_month" | "last_7_days" | "last_30" | "last_30_days" | "last_90" | "last_90_days" | "custom"
 
+export interface CustomDateRange {
+  from?: string
+  to?: string
+}
+
 export interface AdvancedFilter {
   id: string
   property: string
@@ -15,6 +20,7 @@ export interface GenericCrmFilters {
   search: string
   properties: Record<string, string[]> // e.g., { owner: ["Sarah"], stage: ["New"] }
   dateRanges: Record<string, DateRangeFilter>
+  customDateRanges?: Record<string, CustomDateRange>
   numbers: Record<string, { min: string; max: string }>
   advancedFilters: AdvancedFilter[]
 }
@@ -91,8 +97,14 @@ export function useCrmFilters(
     })
     
     // Date ranges
-    Object.values(filters.dateRanges).forEach(range => {
-      if (range && range !== "all") count++
+    Object.entries(filters.dateRanges).forEach(([key, range]) => {
+      if (!range || range === "all") return
+      if (range === "custom" && filters.customDateRanges && key in filters.customDateRanges) {
+        const bounds = filters.customDateRanges[key]
+        if (bounds?.from?.trim() || bounds?.to?.trim()) count++
+        return
+      }
+      count++
     })
     
     // Numbers
@@ -137,9 +149,32 @@ export function useCrmFilters(
   }
 
   const updateDateRange = (property: string, range: DateRangeFilter) => {
+    updateActiveFilters(prev => {
+      let nextCustom = prev.customDateRanges
+      if (range !== "custom" && prev.customDateRanges && property in prev.customDateRanges) {
+        const rest = { ...prev.customDateRanges }
+        delete rest[property]
+        nextCustom = rest
+      }
+      return {
+        ...prev,
+        dateRanges: { ...prev.dateRanges, [property]: range },
+        ...(nextCustom !== undefined ? { customDateRanges: nextCustom } : {}),
+      }
+    })
+  }
+
+  const updateCustomDateRange = (property: string, bound: "from" | "to", value: string) => {
     updateActiveFilters(prev => ({
       ...prev,
-      dateRanges: { ...prev.dateRanges, [property]: range }
+      dateRanges: { ...prev.dateRanges, [property]: "custom" },
+      customDateRanges: {
+        ...prev.customDateRanges,
+        [property]: {
+          ...prev.customDateRanges?.[property],
+          [bound]: value,
+        },
+      },
     }))
   }
 
@@ -201,6 +236,7 @@ export function useCrmFilters(
     toggleProperty,
     setProperty,
     updateDateRange,
+    updateCustomDateRange,
     updateNumber,
     clearAll,
     removeAdvancedFilter,

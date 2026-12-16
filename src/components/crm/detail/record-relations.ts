@@ -83,11 +83,24 @@ export interface HistoryEvent {
   author_name?: string | null
 }
 
+/** Record types accepted by `GET /api/v1/audit-log?record_type=`. */
+export type AuditRecordType =
+  | "contact"
+  | "company"
+  | "deal"
+  | "product"
+  | "task"
+  | "note"
+  | "ticket"
+  | "call"
+
 /** Which ids the record is linked to. Everything is optional – a page passes
  * only what it knows, and the loader picks the collections it needs. */
 export interface RelationQuery {
   /** Id of the record being viewed – documents and the audit trail key off it. */
   selfId?: string | null
+  /** Optional explicit record type for the audit log; inferred from selfId seed membership when omitted. */
+  recordType?: AuditRecordType
   contactIds?: string[]
   companyIds?: string[]
   dealIds?: string[]
@@ -227,6 +240,25 @@ async function listRelatedDocuments(query: RelationQuery): Promise<RelatedDocume
   return Array.from(map.values())
 }
 
+function inferAuditRecordType(
+  query: RelationQuery,
+  seeds: {
+    contacts: Set<string>
+    companies: Set<string>
+    deals: Set<string>
+    tickets: Set<string>
+  }
+): AuditRecordType | undefined {
+  if (query.recordType) return query.recordType
+  const selfId = query.selfId
+  if (!selfId) return undefined
+  if (seeds.contacts.has(selfId)) return "contact"
+  if (seeds.companies.has(selfId)) return "company"
+  if (seeds.deals.has(selfId)) return "deal"
+  if (seeds.tickets.has(selfId)) return "ticket"
+  return undefined
+}
+
 /**
  * Load the associations a record's Related rail and History timeline need.
  *
@@ -239,6 +271,12 @@ export async function fetchRecordRelations(query: RelationQuery): Promise<Record
   const seedDeals = setOf(query.dealIds)
   const seedTickets = setOf(query.ticketIds)
   const seedOrders = setOf(query.orderIds)
+  const auditRecordType = inferAuditRecordType(query, {
+    contacts: seedContacts,
+    companies: seedCompanies,
+    deals: seedDeals,
+    tickets: seedTickets,
+  })
 
   const [rawContacts, rawCompanies, rawDeals, rawTickets, rawOrders, rawDocuments, lineItems, rawProducts, auditRes] =
     await Promise.all([
@@ -252,7 +290,12 @@ export async function fetchRecordRelations(query: RelationQuery): Promise<Record
       listAll<RelatedProduct>("/products", 100),
       query.selfId
         ? api
-            .get<{ data: AuditEntry[] }>("/audit-log", { record_id: query.selfId, limit: 200 })
+            .get<{ data: AuditEntry[] }>(
+              "/audit-log",
+              auditRecordType
+                ? { record_id: query.selfId, record_type: auditRecordType, limit: 200 }
+                : { record_id: query.selfId, limit: 200 }
+            )
             .catch(() => ({ data: null, error: "unavailable" }))
         : Promise.resolve({ data: null, error: "no-record" }),
     ])

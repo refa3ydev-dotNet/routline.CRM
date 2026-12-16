@@ -2,8 +2,9 @@
 
 import * as React from "react"
 import {
-  Search, Settings, ChevronDown, Plus, Filter, ArrowUpDown,
+  Search, Settings, ChevronDown, Plus, ArrowUpDown,
   Copy, LayoutGrid, Columns2, Sliders, X, Download,
+  Pencil, GripVertical, Trash2, Calendar, Hash, CheckSquare, ListFilter, ChevronLeft as BackIcon,
 } from "lucide-react"
 import { Input } from "@/components/ui/input"
 import { Button } from "@/components/ui/button"
@@ -14,6 +15,11 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover"
 import { CrmFilterChipRow } from "./CrmFilterChipRow"
 import {
   TableSettingsDialog,
@@ -22,6 +28,20 @@ import {
   saveTableSettings,
 } from "@/components/crm/TableSettingsDialog"
 import { displayText, type CrmDisplayProps } from "@/lib/application-i18n"
+
+export interface MoreFilterItem {
+  id: string
+  name: string
+  type: string
+  /** When false, rendered disabled with `reason` and cannot be added as a quick filter. */
+  available?: boolean
+  reason?: string | null
+}
+
+export interface MoreFilterCategory {
+  category: string
+  items: MoreFilterItem[]
+}
 
 export interface GenericActiveFilter {
   id: string
@@ -61,9 +81,15 @@ interface CrmFilterBarProps extends CrmDisplayProps {
   onViewModeChange?: (mode: "table" | "board") => void
   className?: string
   placeholder?: string
-  moreFilters?: { category: string, items: { id: string, name: string, type: string }[] }[]
+  moreFilters?: MoreFilterCategory[]
   /** Opt in after this screen connects every offered filter to its query engine. */
   enableMoreFilters?: boolean
+  /**
+   * Opt in to render the capability-aware More menu directly in CrmFilterBar: unavailable items
+   * stay disabled with their server reason, and an "Advanced filters" entry opens the sidebar.
+   * Omitted by other screens so their existing CrmFilterChipRow behavior stays unchanged.
+   */
+  capabilityAwareMoreMenu?: boolean
 
   // Pipeline filter (only shown in Deals)
   showPipelineFilter?: boolean
@@ -113,11 +139,39 @@ export function CrmFilterBar({
   hideCopyButton,
   moreFilters,
   enableMoreFilters = false,
+  capabilityAwareMoreMenu = false,
   language,
   dir,
 }: CrmFilterBarProps) {
   const text = (value: string, params?: Record<string, string | number>) => displayText({ language }, value, params)
   const [tableSettingsOpen, setTableSettingsOpen] = React.useState(false)
+  const [moreOpen, setMoreOpen] = React.useState(false)
+  const [editMoreFiltersView, setEditMoreFiltersView] = React.useState(false)
+  const [moreSearchQuery, setMoreSearchQuery] = React.useState("")
+
+  const capabilityMoreGroups = React.useMemo(() => {
+    if (!capabilityAwareMoreMenu || !enableMoreFilters) return []
+    const query = moreSearchQuery.trim().toLowerCase()
+    const pinnedSet = new Set(pinnedFilterIds)
+    return (moreFilters ?? [])
+      .map(group => {
+        const matching = group.items.filter(item => {
+          if (pinnedSet.has(item.id)) return false
+          if (!query) return true
+          return item.name.toLowerCase().includes(query)
+            || (item.reason ?? "").toLowerCase().includes(query)
+        })
+        const availableItems = matching.filter(item => item.available !== false)
+        const unavailableItems = matching.filter(item => item.available === false)
+        return {
+          category: group.category,
+          items: [...availableItems, ...unavailableItems],
+          hasAvailable: availableItems.length > 0,
+        }
+      })
+      .filter(group => group.items.length > 0)
+      .sort((a, b) => Number(b.hasAvailable) - Number(a.hasAvailable))
+  }, [capabilityAwareMoreMenu, enableMoreFilters, moreFilters, moreSearchQuery, pinnedFilterIds])
 
   return (
     <div className={cn("flex flex-col bg-background border-b border-border shrink-0", className)}>
@@ -315,18 +369,244 @@ export function CrmFilterBar({
       </div>
 
       {/* Row 2: Quick Filters */}
-      <CrmFilterChipRow
-        activeFilters={activeFilters}
-        pinnedFilterIds={pinnedFilterIds}
-        onAddPinnedFilter={onAddPinnedFilter}
-        onRemovePinnedFilter={onRemovePinnedFilter}
-        onClearAll={onClearAll}
-        activeFilterCount={activeFilterCount}
-        onAdvancedFilterClick={onAdvancedFilterClick}
-        moreFilters={enableMoreFilters ? moreFilters ?? [] : []}
-        language={language}
-        dir={dir}
-      />
+      {capabilityAwareMoreMenu ? (
+        <div className="flex items-center gap-2 px-4 py-2.5 overflow-x-auto">
+          <CrmFilterChipRow
+            activeFilters={activeFilters}
+            pinnedFilterIds={pinnedFilterIds}
+            onAddPinnedFilter={onAddPinnedFilter}
+            onRemovePinnedFilter={onRemovePinnedFilter}
+            onClearAll={onClearAll}
+            activeFilterCount={activeFilterCount}
+            onAdvancedFilterClick={onAdvancedFilterClick}
+            moreFilters={[]}
+            showMoreButton={false}
+            className="px-0 py-0 flex-1 min-w-0"
+            language={language}
+            dir={dir}
+          />
+          {enableMoreFilters && (
+            <Popover
+              open={moreOpen}
+              onOpenChange={(open) => {
+                setMoreOpen(open)
+                if (!open) {
+                  setEditMoreFiltersView(false)
+                  setMoreSearchQuery("")
+                }
+              }}
+            >
+              <PopoverTrigger asChild>
+                <button
+                  type="button"
+                  className="flex items-center gap-1.5 h-9 px-3 rounded-lg border border-dashed border-border text-[13px] font-medium text-primary hover:text-primary/80 hover:bg-primary/5 transition-colors shrink-0"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  {text('More')}
+                </button>
+              </PopoverTrigger>
+              <PopoverContent
+                dir={dir}
+                className="w-[380px] p-0 rounded-sm shadow-xl mt-1 flex flex-col border-border overflow-hidden"
+                align="start"
+              >
+                {editMoreFiltersView ? (
+                  <div className="flex flex-col">
+                    <div className="flex items-center justify-between px-4 py-3 border-b border-border">
+                      <button
+                        type="button"
+                        onClick={() => setEditMoreFiltersView(false)}
+                        className="flex items-center gap-1 text-[13px] font-medium text-muted-foreground hover:text-foreground transition-colors"
+                      >
+                        <BackIcon className={cn("h-3.5 w-3.5", dir === "rtl" && "rotate-180")} /> {text('Back')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditMoreFiltersView(false)}
+                        className="flex items-center gap-1 text-[13px] font-semibold text-primary hover:text-primary/80 transition-colors"
+                      >
+                        <Plus className="h-3.5 w-3.5" /> {text('Add')}
+                      </button>
+                    </div>
+
+                    <div className="px-4 pt-4 pb-3">
+                      <h3 className="text-[15px] font-bold text-foreground tracking-tight mb-3">{text('Edit quick filters')}</h3>
+                      <div className="flex flex-wrap gap-2">
+                        {(activeFilters ?? []).map((f) => (
+                          <div
+                            key={f.id}
+                            className="flex items-center gap-1.5 bg-background border border-border rounded-sm px-2 py-1.5 text-[12px] font-medium text-foreground shadow-sm group"
+                          >
+                            <GripVertical className="h-3.5 w-3.5 text-muted-foreground cursor-grab shrink-0" />
+                            <span className="truncate max-w-[90px]">{f.label}</span>
+                            <button
+                              type="button"
+                              aria-label={text('Remove')}
+                              onClick={() => onRemovePinnedFilter?.(f.id)}
+                              className="ms-0.5 h-4 w-4 rounded-full flex items-center justify-center hover:border-border bg-background transition-colors shrink-0"
+                            >
+                              <X className="h-2.5 w-2.5 text-muted-foreground" />
+                            </button>
+                          </div>
+                        ))}
+                        <button
+                          type="button"
+                          onClick={() => setEditMoreFiltersView(false)}
+                          className="flex items-center gap-1 border border-dashed border-border rounded-sm px-2.5 py-1.5 text-[12px] font-medium text-primary hover:bg-muted/50 cursor-pointer transition-colors"
+                        >
+                          <Plus className="h-3 w-3" /> {text('Add quick filter')}
+                        </button>
+                      </div>
+                    </div>
+
+                    {onClearAll && (
+                      <div className="border-t border-border px-4 py-3">
+                        <button
+                          type="button"
+                          onClick={onClearAll}
+                          className="flex items-center gap-2 text-[13px] font-semibold text-foreground hover:text-destructive transition-colors group"
+                        >
+                          <Trash2 className="h-4 w-4 text-muted-foreground group-hover:text-destructive transition-colors" />
+                          {text('Delete all quick filters')}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <>
+                    <div className="flex flex-col bg-muted/80 border-b border-border shrink-0">
+                      <div className="flex justify-center p-2.5 border-b border-border">
+                        <button
+                          type="button"
+                          onClick={() => setEditMoreFiltersView(true)}
+                          className="flex items-center gap-1.5 text-[13px] font-semibold text-primary hover:text-primary/80 hover:underline underline-offset-2"
+                        >
+                          <Pencil className="h-3.5 w-3.5" /> {text('Edit quick filters')}
+                        </button>
+                      </div>
+                      <div className="px-4 py-3 pb-4">
+                        <h3 className="text-[14px] font-bold text-foreground mb-3 tracking-tight">{text('Add a quick filter')}</h3>
+                        <div className="relative">
+                          <Input
+                            placeholder={text('Search')}
+                            value={moreSearchQuery}
+                            onChange={(e) => setMoreSearchQuery(e.target.value)}
+                            className="h-9 rounded-full ps-4 pe-10 border-border focus-visible:ring-1 focus-visible:ring-primary focus-visible:border-primary bg-background"
+                          />
+                          <Search className="absolute end-3.5 top-2 h-5 w-5 text-muted-foreground" />
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-col py-2 max-h-[350px] overflow-y-auto">
+                      {capabilityMoreGroups.length === 0 ? (
+                        <p className="px-5 py-4 text-[13px] text-muted-foreground text-center">
+                          {text('No results')}
+                        </p>
+                      ) : (
+                        capabilityMoreGroups.map((group) => (
+                          <div key={group.category} className="flex flex-col pb-4 last:pb-2">
+                            <h4 className="px-5 py-2 text-[14px] font-bold text-foreground tracking-tight">
+                              {group.category}
+                            </h4>
+                            {group.items.map((item) => {
+                              const isUnavailable = item.available === false
+                              const reasonText = item.reason ?? text('This field has no query data source yet.')
+                              const typeIcon = item.type === "text"
+                                ? <span className="text-[11px] font-medium tracking-tighter">Abc</span>
+                                : item.type === "date"
+                                  ? <Calendar className="h-[15px] w-[15px] stroke-[1.5]" />
+                                  : item.type === "number"
+                                    ? <Hash className="h-[15px] w-[15px] stroke-[1.5]" />
+                                    : item.type === "property"
+                                      ? <ListFilter className="h-[15px] w-[15px] stroke-[1.5]" />
+                                      : <CheckSquare className="h-[15px] w-[15px] stroke-[1.5]" />
+                              if (isUnavailable) {
+                                return (
+                                  <button
+                                    key={item.id}
+                                    type="button"
+                                    disabled
+                                    aria-disabled="true"
+                                    title={reasonText}
+                                    className="w-full text-start flex items-start px-5 py-2 opacity-60 cursor-not-allowed"
+                                  >
+                                    <div className="w-5 flex shrink-0 justify-center me-3 mt-0.5 text-muted-foreground">
+                                      {typeIcon}
+                                    </div>
+                                    <div className="min-w-0 flex-1 flex flex-col gap-0.5">
+                                      <div className="flex items-center justify-between gap-2">
+                                        <span className="text-[13px] text-muted-foreground truncate">{item.name}</span>
+                                        <span className="text-[10px] font-medium text-muted-foreground bg-muted px-1.5 py-0.5 rounded shrink-0">
+                                          {text('Unavailable')}
+                                        </span>
+                                      </div>
+                                      <span className="text-[11px] text-muted-foreground leading-4">
+                                        {reasonText}
+                                      </span>
+                                    </div>
+                                  </button>
+                                )
+                              }
+                              return (
+                                <button
+                                  key={item.id}
+                                  type="button"
+                                  onClick={() => {
+                                    onAddPinnedFilter?.(item.id, item.name)
+                                    setMoreOpen(false)
+                                    setMoreSearchQuery("")
+                                  }}
+                                  className="w-full text-start flex items-center px-5 py-2 hover:bg-muted/50 cursor-pointer transition-colors"
+                                >
+                                  <div className="w-5 flex shrink-0 justify-center me-3 text-muted-foreground">
+                                    {typeIcon}
+                                  </div>
+                                  <span className="text-[13px] text-foreground truncate">{item.name}</span>
+                                </button>
+                              )
+                            })}
+                          </div>
+                        ))
+                      )}
+                    </div>
+
+                    {onAdvancedFilterClick && (
+                      <div className="border-t border-border px-4 py-2.5 bg-muted/40 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMoreOpen(false)
+                            setMoreSearchQuery("")
+                            onAdvancedFilterClick()
+                          }}
+                          className="w-full flex items-center justify-center gap-2 py-1.5 rounded-md text-[13px] font-semibold text-primary hover:bg-primary/10 transition-colors cursor-pointer"
+                        >
+                          <Sliders className="h-3.5 w-3.5" />
+                          {text('Advanced filters')}
+                        </button>
+                      </div>
+                    )}
+                  </>
+                )}
+              </PopoverContent>
+            </Popover>
+          )}
+        </div>
+      ) : (
+        <CrmFilterChipRow
+          activeFilters={activeFilters}
+          pinnedFilterIds={pinnedFilterIds}
+          onAddPinnedFilter={onAddPinnedFilter}
+          onRemovePinnedFilter={onRemovePinnedFilter}
+          onClearAll={onClearAll}
+          activeFilterCount={activeFilterCount}
+          onAdvancedFilterClick={onAdvancedFilterClick}
+          moreFilters={enableMoreFilters ? moreFilters ?? [] : []}
+          language={language}
+          dir={dir}
+        />
+      )}
 
       <TableSettingsDialog
         open={tableSettingsOpen}

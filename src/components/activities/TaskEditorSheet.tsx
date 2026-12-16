@@ -18,9 +18,27 @@ import { CreateFormLayoutAlerts, CreateFormLayoutGate } from "@/components/crm/C
 import { buildLayoutCreatePayload } from "@/components/crm/form-layout-utils"
 import { authService } from "@/services/auth"
 import { tasksService } from "@/services/tasks"
-import { displayText } from "@/lib/application-i18n"
+import { displayDir, displayText, formatCount } from "@/lib/application-i18n"
 import { serviceErrorText } from "@/lib/service-error"
-import type { Profile } from "@/lib/types/crm"
+import type { Profile, ServiceError } from "@/lib/types/crm"
+
+export interface TaskBulkCreateResult {
+  succeededIds: string[]
+  failedIds: string[]
+}
+
+export interface TaskEditorSheetProps extends ActivityEditorProps {
+  /**
+   * Optional list of target record IDs for bulk task creation. When omitted, the sheet
+   * runs in single-entity mode using `entityId` with identical behavior for all callers.
+   */
+  entityIds?: string[]
+  /**
+   * Per-record outcome callback for multi-entity mode so callers can deselect only
+   * succeeded records while keeping failed ones selected.
+   */
+  onBulkSaved?: (result: TaskBulkCreateResult) => void
+}
 
 function RecordChip({ label }: { label: string }) {
   return (
@@ -53,10 +71,24 @@ export function TaskEditorSheet({
   onSaved,
   entityType,
   entityId,
+  entityIds,
+  onBulkSaved,
   workspaceId,
-}: ActivityEditorProps) {
-  const { language, dir } = useSettingsLanguage()
-  const text = React.useCallback((value: string) => displayText({ language }, value), [language])
+  language: propLanguage,
+  dir: propDir,
+}: TaskEditorSheetProps) {
+  const settings = useSettingsLanguage()
+  const language = propLanguage ?? settings.language
+  const dir = propDir ?? displayDir({ language })
+  const text = React.useCallback(
+    (value: string, params?: Record<string, string | number>) => displayText({ language }, value, params),
+    [language]
+  )
+  const targetIds = React.useMemo(
+    () => (entityIds === undefined ? null : [...new Set(entityIds.filter(Boolean))]),
+    [entityIds]
+  )
+  const isMulti = targetIds !== null
 
   const {
     layout,
@@ -120,8 +152,94 @@ export function TaskEditorSheet({
 
   const handleSave = async () => {
     if (!workspaceId || layout.loading || layout.loadError) return
-    const ok = validateFields((field) => formatRequiredLayoutFieldError("task", field, language))
+    const ok = validateFields(
+      (field) => formatRequiredLayoutFieldError("task", field, language),
+      language
+    )
     if (!ok) return
+
+    if (isMulti) {
+      if (targetIds.length === 0) return
+      setSaving(true)
+      setSubmitError(null)
+      const succeededIds: string[] = []
+      const failedIds: string[] = []
+      let lastError: ServiceError | null = null
+      let layoutChanged = false
+
+      try {
+        for (let i = 0; i < targetIds.length; i++) {
+          const targetId = targetIds[i]
+          const payload = buildLayoutCreatePayload(
+            layout.formFields,
+            (field) => getFieldValueForBuild(field.id),
+            {
+              contact_id: entityType === "contact" ? targetId : undefined,
+              company_id: entityType === "company" ? targetId : undefined,
+              deal_id: entityType === "deal" ? targetId : undefined,
+              form_layout_version: layout.version ?? undefined,
+            }
+          )
+
+          try {
+            const res = await tasksService.create(
+              payload as Parameters<typeof tasksService.create>[0]
+            )
+            if (res.error) {
+              lastError = res.error
+              if (res.error.code === "form_layout_changed") {
+                layout.applyLatestLayout()
+                setSubmitError(res.error)
+                layoutChanged = true
+                for (let j = i; j < targetIds.length; j++) failedIds.push(targetIds[j])
+                break
+              }
+              failedIds.push(targetId)
+            } else {
+              succeededIds.push(targetId)
+            }
+          } catch (err: unknown) {
+            failedIds.push(targetId)
+            lastError = {
+              message: err instanceof Error ? err.message : text("Failed to create task"),
+            }
+          }
+        }
+
+        if (onBulkSaved) {
+          onBulkSaved({ succeededIds, failedIds })
+        } else if (succeededIds.length > 0) {
+          onSaved()
+        }
+
+        if (failedIds.length === 0) {
+          toast.success(
+            succeededIds.length === 1
+              ? text("Task created")
+              : text("Created {count} tasks", { count: formatCount(language, succeededIds.length) })
+          )
+          resetFormState()
+          onClose()
+        } else if (succeededIds.length > 0) {
+          toast.error(
+            text("Created {succeeded} tasks, failed {failed}", {
+              succeeded: formatCount(language, succeededIds.length),
+              failed: formatCount(language, failedIds.length),
+            })
+          )
+          if (!layoutChanged) {
+            resetFormState()
+            onClose()
+          }
+        } else {
+          setSubmitError(lastError)
+          toast.error(serviceErrorText(language, lastError, text("Failed to create tasks")))
+        }
+      } finally {
+        setSaving(false)
+      }
+      return
+    }
 
     setSaving(true)
     setSubmitError(null)
@@ -179,11 +297,20 @@ export function TaskEditorSheet({
     <FloatingPanel
       open={open}
       onClose={onClose}
+      dir={dir}
+      lang={language}
+      expandLabel={text("Expand")}
+      collapseLabel={text("Collapse")}
+      closeLabel={text("Close")}
       icon={<CheckSquare className="w-4 h-4" />}
       title={text("Task")}
       associatedSection={
         <div dir={dir} className="flex items-center gap-2 text-sm text-muted-foreground">
-          <span>{text("Associated with 1 record")}</span>
+          <span>
+            {isMulti && targetIds.length !== 1
+              ? text("Associated with {count} records", { count: formatCount(language, targetIds.length) })
+              : text("Associated with 1 record")}
+          </span>
           <span className="text-border">—</span>
           <RecordChip label={text(entityLabelKey(entityType))} />
           <ChevronDown className="w-3.5 h-3.5 text-muted-foreground" />

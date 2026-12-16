@@ -54,6 +54,7 @@ async function renderSidebar(options: {
   applied?: GenericCrmFilters
   onUpdateText?: (id: string, value: string) => void
   onUpdateDate?: (id: string, value: DateRangeFilter) => void
+  onUpdateCustomDateRange?: (id: string, bound: "from" | "to", value: string) => void
 } = {}) {
   const applied = options.applied ?? filters
   const activeCount = Object.values(applied.properties).filter(values => values.length).length
@@ -74,6 +75,7 @@ async function renderSidebar(options: {
       onUpdateNumber={() => {}}
       onUpdateText={options.onUpdateText}
       onUpdateDate={options.onUpdateDate}
+      onUpdateCustomDateRange={options.onUpdateCustomDateRange}
       onClearAll={() => {}}
       onAddAdvancedFilter={() => {}}
       onRemoveAdvancedFilter={() => {}}
@@ -206,4 +208,86 @@ it("keeps a filter the document builder cannot translate out of the add list", a
 
   expect(buttonsNamed("Industry")).toHaveLength(2)
   expect(buttonsNamed("Company owner")).toHaveLength(1)
+})
+
+it("exposes custom date range inputs only when onUpdateCustomDateRange is opted in", async () => {
+  const onUpdateDate = vi.fn()
+  const onUpdateCustomDateRange = vi.fn()
+  const container = await renderSidebar({
+    config: [{ id: "createDate", label: "Create date", type: "date", available: true, reason: null }],
+    applied: {
+      ...filters,
+      dateRanges: { createDate: "custom" },
+      customDateRanges: { createDate: { from: "2026-05-01", to: "2026-05-10" } },
+    },
+    onUpdateDate,
+    onUpdateCustomDateRange,
+  })
+
+  await act(async () => buttonWith(container, "Create date")?.click())
+  const select = document.querySelector('select[aria-label="Create date"]') as HTMLSelectElement
+  expect([...select.options].map(option => option.value)).toEqual(
+    ["all", "today", "this_week", "this_month", "last_30", "last_90", "custom"])
+
+  const fromInput = document.querySelector('input[aria-label="Create date from"]') as HTMLInputElement
+  const toInput = document.querySelector('input[aria-label="Create date to"]') as HTMLInputElement
+  expect(fromInput?.value).toBe("2026-05-01")
+  expect(toInput?.value).toBe("2026-05-10")
+
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!.call(fromInput, "2026-05-02")
+    fromInput.dispatchEvent(new Event("input", { bubbles: true }))
+  })
+  expect(onUpdateCustomDateRange).toHaveBeenLastCalledWith("createDate", "from", "2026-05-02")
+
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!.call(toInput, "2026-05-15")
+    toInput.dispatchEvent(new Event("input", { bubbles: true }))
+  })
+  expect(onUpdateCustomDateRange).toHaveBeenLastCalledWith("createDate", "to", "2026-05-15")
+
+  // Chip displays the chosen custom range and clears back to all.
+  const chip = [...document.querySelectorAll("span")]
+    .find(node => node.textContent?.includes("Create date: From 2026-05-01 to 2026-05-10"))
+  expect(chip).toBeDefined()
+  await act(async () => (chip!.querySelector("button") as HTMLButtonElement).click())
+  expect(onUpdateDate).toHaveBeenLastCalledWith("createDate", "all")
+})
+
+it("renders one-sided custom range chips and warns on inverted bounds", async () => {
+  const container = await renderSidebar({
+    config: [
+      { id: "createDate", label: "Create date", type: "date", available: true, reason: null },
+      { id: "last-modified-date", label: "Last modified date", type: "date", available: true, reason: null },
+    ],
+    applied: {
+      ...filters,
+      dateRanges: { createDate: "custom", "last-modified-date": "custom" },
+      customDateRanges: {
+        createDate: { from: "2026-05-01" },
+        "last-modified-date": { to: "2026-05-10" },
+      },
+    },
+    onUpdateDate: () => {},
+    onUpdateCustomDateRange: () => {},
+  })
+
+  expect(document.body.textContent).toContain("Create date: From 2026-05-01")
+  expect(document.body.textContent).toContain("Last modified date: Until 2026-05-10")
+
+  await dispose?.()
+  dispose = undefined
+  const invertedContainer = await renderSidebar({
+    config: [{ id: "createDate", label: "Create date", type: "date", available: true, reason: null }],
+    applied: {
+      ...filters,
+      dateRanges: { createDate: "custom" },
+      customDateRanges: { createDate: { from: "2026-05-10", to: "2026-05-01" } },
+    },
+    onUpdateDate: () => {},
+    onUpdateCustomDateRange: () => {},
+  })
+  await act(async () => buttonWith(invertedContainer, "Create date")?.click())
+  expect(document.body.textContent).toContain("End date must be on or after start date")
+  expect(container).toBeDefined()
 })
